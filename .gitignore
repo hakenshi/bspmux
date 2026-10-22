@@ -1,0 +1,13 @@
+# Binaries
+bin/
+dist/
+bspmux
+
+# IDE / Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS / Sessions
+*.tmp
