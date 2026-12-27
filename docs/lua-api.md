@@ -14,8 +14,8 @@ On startup (and whenever you trigger reload), `bspmux` loads files from `$XDG_CO
 ~/.config/bspmux/
 ├── init.lua           # 1. Evaluated first (personal config, theme, options, binds)
 └── plugins/
-    ├── 01_theme.lua   # 2. Every *.lua file in plugins/ auto-loaded in alphabetical order
-    ├── layouts.lua    #    (hidden dotfiles like .draft.lua are ignored)
+    ├── dwm.lua        # 2. Every *.lua file in plugins/ auto-loaded in alphabetical order
+    ├── fibonacci.lua  #    (hidden dotfiles like .draft.lua are ignored)
     └── dev.lua
 ```
 
@@ -155,9 +155,14 @@ bspmux.layout("my-layout", function(panes, area, opts)
 end)
 ```
 
-### Example: `dwm` Master + Stack, `monocle`, and True Golden-Ratio `fibonacci`
+### Ready-to-Use Layout Plugins
 
-A complete ready-to-use plugin lives at [`examples/plugins/layouts.lua`](../examples/plugins/layouts.lua).
+Standalone plugins ready to drop into `~/.config/bspmux/plugins/`:
+
+- [`examples/plugins/dwm.lua`](../examples/plugins/dwm.lua) — dwm Master + Stack
+- [`examples/plugins/fibonacci.lua`](../examples/plugins/fibonacci.lua) — clockwise golden-ratio (`0.618`) Fibonacci spiral
+- [`examples/plugins/monocle.lua`](../examples/plugins/monocle.lua) — full-screen Monocle
+- [`examples/plugins/centered.lua`](../examples/plugins/centered.lua) — 3-column Centered Master
 
 #### True Golden-Ratio Fibonacci Spiral (`Left → Top → Right → Bottom → Core`, `1/φ ≈ 0.618`)
 

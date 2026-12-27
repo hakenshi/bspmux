@@ -194,9 +194,14 @@ bspmux.on("layout_change", function(ctx)
 end)
 ```
 
-### Example Plugin: Custom Tiling Layouts ([`examples/plugins/layouts.lua`](examples/plugins/layouts.lua))
+### Example Plugins: Custom Tiling Layouts (`examples/plugins/`)
 
-Drop [`examples/plugins/layouts.lua`](examples/plugins/layouts.lua) into `~/.config/bspmux/plugins/` to register **`dwm`**, **`monocle-lua`**, golden-ratio **`fibonacci-lua`**, and 3-column **`centered`** layouts directly in Lua — connected Unicode dividers (`│ ─ ├ ┤ ┬ ┴ ┼`) and focus highlights are inferred automatically:
+Drop any plugin file into `~/.config/bspmux/plugins/` to add its layout to `Alt+w` and `Alt+Space` — connected Unicode dividers (`│ ─ ├ ┤ ┬ ┴ ┼`) and focus highlights are inferred automatically:
+
+- [`examples/plugins/dwm.lua`](examples/plugins/dwm.lua) — `dwm` Master + Stack
+- [`examples/plugins/fibonacci.lua`](examples/plugins/fibonacci.lua) — clockwise golden-ratio (`0.618`) Fibonacci spiral
+- [`examples/plugins/monocle.lua`](examples/plugins/monocle.lua) — full-screen single-pane Monocle
+- [`examples/plugins/centered.lua`](examples/plugins/centered.lua) — 3-column Centered Master for ultrawide monitors
 
 ```text
   dwm (master + stack)        fibonacci (golden 0.618)         monocle
@@ -277,7 +282,10 @@ bspmux/
 │   └── *_tests.blood      # Unit tests for BSP, /proc, MemFs persistence, Lua & renderer
 ├── examples/
 │   └── plugins/
-│       └── layouts.lua    # Example Lua plugin: dwm, monocle, fibonacci & 3-column centered layouts
+│       ├── dwm.lua        # Example Lua plugin: dwm Master + Stack layout
+│       ├── fibonacci.lua  # Example Lua plugin: clockwise golden-ratio Fibonacci spiral
+│       ├── monocle.lua    # Example Lua plugin: full-screen Monocle layout
+│       └── centered.lua   # Example Lua plugin: 3-column Centered Master layout
 └── docs/
     ├── lua-api.md             # Complete Lua configuration & plugin API guide
     ├── demo.gif               # Real live PTY recording of bspmux
