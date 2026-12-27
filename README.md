@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-1e222d?style=flat-square)](#install)
 [![License: MIT](https://img.shields.io/badge/license-MIT-828ca2?style=flat-square)](LICENSE)
 
-[Why bspmux](#why-bspmux) · [bspmux vs tmux](#bspmux-vs-tmux) · [Keybindings](#keybindings) · [Workspaces & Sessions](#workspaces--sessions) · [Lua Binds](#hyprland-style-lua-binds) · [Install](#install) · [Architecture](#architecture)
+[Why bspmux](#why-bspmux) · [bspmux vs tmux](#bspmux-vs-tmux) · [Keybindings](#keybindings) · [Workspaces & Sessions](#workspaces--sessions) · [Lua Binds](#lua-binds) · [Install](#install) · [Architecture](#architecture)
 
 <br>
 
@@ -25,7 +25,7 @@
 
 `tmux` accumulated three decades of complexity — a built-in text editor (copy mode), a bespoke scripting/format language, plugin managers (`tpm`, `tmux-resurrect`, `tmux-continuum`), and awkward `Ctrl-b` prefix chords (`Ctrl-b :rename-session`) that break flow.
 
-**`bspmux`** throws all of that away and behaves like a **tiling window manager (`bspwm` / `Hyprland`) inside your terminal**:
+**`bspmux`** throws all of that away and behaves like a **binary space partitioning tiling window manager inside your terminal**:
 
 - **Zero Leader Key.** Every navigation, split, resize, and workspace action is a direct `Alt` chord or mouse gesture.
 - **Auto-Tiling BSP Tree.** Press `Alt+Enter` and the focused pane splits automatically along its longest visual axis (accounting for ~2:1 terminal cell aspect ratio).
@@ -35,7 +35,7 @@
   - **Workspace Root (`Alt+d`):** pin a root directory per workspace so new panes open where you actually work — or leave it unset to inherit the focused pane's live `/proc/<PID>/cwd`.
 - **Native Event-Driven Atomic Persistence.** Every layout change writes atomically to `~/.local/share/bspmux/sessions/` (debounced 150 ms on resize), inspecting `/proc/<PID>/cwd` and `/proc/<PID>/cmdline` on Linux. No plugins required.
 - **Neovim as a First-Class Citizen.** Full 24-bit truecolor, Kitty keyboard protocol, DEC Mode `2048` in-band resize (~1–6 ms redraws in Neovim 0.13), SGR mouse passthrough, bracketed paste, cursor shape sync (`DECSCUSR`), and OSC 52 clipboard passthrough.
-- **Hyprland-style Lua Binds.** Optional `~/.config/bspmux/init.lua` powered by Blood's embedded `pkg/lua` VM to launch tools in splits or centered floating scratchpad popups (`lazygit`, `btop`, `nvim`).
+- **Lua Command Binds.** Optional `~/.config/bspmux/init.lua` powered by Blood's embedded `pkg/lua` VM to launch tools in splits or centered floating scratchpad popups (`lazygit`, `btop`, `nvim`).
 - **Lean Single Binary.** Compiles to a **2.6 MB** native executable with compile-time linear PTY ownership (zero leaked descriptors/child processes).
 
 ---
@@ -57,7 +57,7 @@ Why carry 30 years of legacy baggage, a plugin manager (`tpm`), and a 250-line `
 | Capability | `bspmux` (out of the box) | `tmux` (default install) |
 |---|---|---|
 | **Keybinds** | **Zero leader key** (`Alt+h/j/k/l`, `Alt+Enter`, `Alt+1..9`) | `Ctrl-b` finger gymnastics (`Ctrl-b %`, `Ctrl-b "`, `Ctrl-b :`) |
-| **Auto-Tiling** | **True BSP dwindle** (`V → H → V → H` spiral) | Manual `%` / `"` splits + praying `select-layout` doesn't wreck it |
+| **Auto-Tiling** | **True BSP binary splits** (`V → H → V → H` spiral) | Manual `%` / `"` splits + praying `select-layout` doesn't wreck it |
 | **Session Auto-Save &amp; `/proc` Revive** | **Built-in** (event-driven atomic JSON + `/proc` cwd &amp; app revive) | Install `tpm` + `tmux-resurrect` + `tmux-continuum` and hope cron ran |
 | **Command Palette &amp; Session Switcher** | **Built-in fuzzy modal** (`Alt+Space`, `Alt+s`) | `Ctrl-b :rename-session` or bolt on `fzf` + `tmux-sessionx` |
 | **Workspace Root Directory** | **Built-in (`Alt+d`)** + live `/proc` cwd inheritance | Every new split opens in launch dir unless you rebind `%` with `-c "#{pane_current_path}"` |
@@ -98,7 +98,7 @@ No prefixes, no modal command line, no keybind config boilerplate:
 | `Alt + Shift + h / j / k / l` | Swap focused pane with neighbor |
 | `Alt + Ctrl + h / j / k / l` | Resize nearest split ratio |
 | `Alt + f` | Zoom / unzoom focused pane |
-| `Alt + 1..9` | Switch to workspace `1..9` (creates it on demand like `bspwm`/`Hyprland`) |
+| `Alt + 1..9` | Switch to workspace `1..9` (created on demand if empty) |
 | `Alt + Shift + 1..9` | Move focused pane to workspace `1..9` |
 | `Alt + Space` | Open **Command Palette** (fuzzy search across everything) |
 | `Alt + s` | Open **Session Switcher** (`Ctrl+n` new, `Ctrl+r` rename, `Ctrl+d` delete) |
@@ -128,7 +128,7 @@ bspmux list         # List saved sessions (* marks active)
 
 ---
 
-## Hyprland-style Lua Binds
+## Lua Binds
 
 Works with **zero configuration** out of the box. When you want quick-launch binds for programs or scratchpad popups, create `~/.config/bspmux/init.lua`:
 
@@ -185,7 +185,7 @@ bspmux/
 │   ├── pane.blood         # Linear PTY + VT500 emulator, key/mouse/OSC 52/Mode 2048 routing
 │   ├── proc.blood         # Linux /proc/<pid> foreground tpgid, cwd, comm & cmdline reader
 │   ├── session.blood      # Atomic JSON session/workspace persistence & auto-restore
-│   ├── config.blood       # Embedded Lua VM (pkg/lua) for Hyprland-style bind() config
+│   ├── config.blood       # Embedded Lua VM (pkg/lua) for custom bind() config
 │   ├── palette.blood      # Fuzzy Command Palette, Session Switcher & inline prompts
 │   ├── render.blood       # Diff-encoded TUI compositor, green active junctions & status bar
 │   ├── app.blood          # Multi-session state machine & non-blocking pane teardown

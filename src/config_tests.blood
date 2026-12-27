@@ -14,7 +14,7 @@ test "parse_key_combo parses modifiers and keys" {
     assert parse_key_combo("invalidkeyname") == .None
 }
 
-test "eval_lua_config loads Hyprland-style binds and shell" {
+test "eval_lua_config loads custom Lua binds and shell" {
     let src = """
 set_shell("/usr/bin/fish")
 bind("alt+g", "lazygit", { mode = "popup", label = "Git UI" })

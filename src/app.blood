@@ -610,7 +610,7 @@ priv fn sort_workspaces(mut ws_list: Vec<Workspace>) {
     ws_list.sort_by { a, b => a.number.cmp(b.number) }
 }
 
-/// Switches to workspace `num` (1..=9), creating it on the fly like bspwm/Hyprland if empty.
+/// Switches to workspace `num` (1..=9), creating it on the fly if empty.
 pub fn App.switch_workspace(
     mut app: App,
     mut poller: std.sys.Poller,
@@ -1469,7 +1469,7 @@ pub fn App.handle_key_event(
             }
         }
 
-        // Hyprland-style Lua custom binds (`~/.config/bspmux/init.lua`)
+        // Custom Lua binds (`~/.config/bspmux/init.lua`)
         for bi in 0..app.config.binds.len() {
             if key_combo_matches(app.config.binds[bi].combo, code, mods, us_key) {
                 app.run_user_bind(mut poller, bi, now_ns)

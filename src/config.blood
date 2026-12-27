@@ -57,7 +57,7 @@ priv fn ascii_lower_str(s: str) -> str {
     out.to_str() ?? s.clone()
 }
 
-/// Parses a Hyprland-style combo string like `"alt+g"`, `"alt+shift+t"`, `"alt+ctrl+f1"`.
+/// Parses a key combo string like `"alt+g"`, `"alt+shift+t"`, `"alt+ctrl+f1"`.
 pub fn parse_key_combo(spec: str) -> Option<KeyCombo> {
     let norm = ascii_lower_str(spec.trim())
     if norm.len() == 0 {

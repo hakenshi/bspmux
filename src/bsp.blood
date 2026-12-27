@@ -300,7 +300,7 @@ priv fn find_leaf_node(t: BspTree, idx: u64, pane_id: u64) -> Option<u64> {
     }
 }
 
-/// Splits `target_pane_id` using classic alternating BSP dwindle (`Vertical -> Horizontal -> Vertical -> ...`).
+/// Splits `target_pane_id` using alternating binary splits (`Vertical -> Horizontal -> Vertical -> ...`).
 pub fn BspTree.auto_split(
     mut t: BspTree,
     target_pane_id: u64,
