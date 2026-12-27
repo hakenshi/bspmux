@@ -183,7 +183,8 @@ priv fn run_main() -> u8 needs {
         .Ok(idx) => {
             app.active_session_idx = idx
             app.sync_active_layout_sizes()
-            app.save_now()
+            // Delay first autosave briefly so revived shell children finish exec() before /proc snapshot.
+            app.save_due_ns = now_ns + 1_000_000_000
         }
         .Err(e) => {
             app.shutdown(mut poller)
