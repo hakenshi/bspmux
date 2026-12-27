@@ -111,7 +111,7 @@ pub fn Pane.spawn_command(
             quoted.push(std.os.shell_quote(a))
         }
         let joined = std.text.join(quoted, " ")
-        let full_cmd = "${joined}; exec ${std.os.shell_quote(shell)}"
+        let full_cmd = "command ${joined}; exec ${std.os.shell_quote(shell)}"
         args.push("-c")
         args.push(move full_cmd)
         initial_comm = path_basename(argv[0])

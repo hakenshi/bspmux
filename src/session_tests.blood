@@ -21,6 +21,10 @@ test "shorten_home replaces home prefix cleanly" {
     assert shorten_home("/home/user", "/home/user") == "~"
     assert shorten_home("/home/user2/foo", "/home/user") == "/home/user2/foo"
     assert path_basename("/home/user/projects/bspmux/") == "bspmux"
+    assert is_known_shell("fish")
+    assert is_known_shell("-bash")
+    assert !is_known_shell("nvim")
+    assert !is_known_shell("agy")
 }
 
 test "next_numbered_session_name picks lowest free index" {

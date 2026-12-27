@@ -357,7 +357,7 @@ pub fn App.restore_or_create_session(
                         r.w,
                         r.h,
                         session_name,
-                        false,
+                        true,
                     ) {
                         .Ok(p) => .Some(move p)
                         .Err(_) => match try Pane.spawn_shell(new_id, app.shell, use_cwd, r.w, r.h, session_name) {

@@ -64,6 +64,63 @@ pub fn parse_proc_cmdline(raw: [u8]) -> Vec<str> {
     args
 }
 
+pub fn is_known_shell(comm: str) -> bool {
+    let name = if comm.starts_with("-") && comm.len() > 1 {
+        let rest: view str = comm[1..]
+        rest.to_owned()
+    } else {
+        comm.clone()
+    }
+    name == "fish"
+        || name == "bash"
+        || name == "zsh"
+        || name == "sh"
+        || name == "dash"
+        || name == "nu"
+        || name == "elvish"
+        || name == "ksh"
+        || name == "tcsh"
+        || name == "csh"
+        || name == "ash"
+        || name == "xonsh"
+}
+
+/// Walks `/proc/<pid>/task/<pid>/children` ONLY through shell processes so we find
+/// the direct foreground app (e.g. `nvim` / `agy` launched via `fish -c`) without
+/// descending into that app's internal child processes (like `nvim --embed` or LSPs).
+priv fn first_non_shell_child(start_pid: u32) -> u32 needs { std.sys.Fs } {
+    let cur = start_pid
+    for _ in 0..4u64 {
+        let cur_comm = (std.sys.Fs.read_text("/proc/${cur}/comm") ?? "").trim()
+        if !is_known_shell(cur_comm) {
+            break
+        }
+        let txt = (std.sys.Fs.read_text("/proc/${cur}/task/${cur}/children") ?? "").trim()
+        if txt.len() == 0 {
+            break
+        }
+        let parts = txt.split(" ")
+        let next_pid: u32 = 0
+        for p in parts {
+            let trimmed = p.trim()
+            if trimmed.len() > 0 {
+                let parsed = std.num.parse_u64(trimmed) ?? 0
+                if parsed > 0 && parsed <= 2_147_483_647 {
+                    let cand = parsed.to_u32()
+                    if std.sys.Fs.exists("/proc/${cand}/cwd") ?? false {
+                        next_pid = cand
+                    }
+                }
+            }
+        }
+        if next_pid == 0 || next_pid == cur {
+            break
+        }
+        cur = next_pid
+    }
+    cur
+}
+
 /// Inspects `/proc/<shell_pid>` and its foreground process group leader on Linux.
 pub fn inspect_proc(shell_pid: u32, fallback_cwd: str) -> ProcInfo needs { std.sys.Fs } {
     let fg_pid = shell_pid
@@ -75,8 +132,10 @@ pub fn inspect_proc(shell_pid: u32, fallback_cwd: str) -> ProcInfo needs { std.s
                 fg_pid = tpgid
             }
         }
+        if fg_pid == shell_pid {
+            fg_pid = first_non_shell_child(shell_pid)
+        }
     }
-    let is_shell = fg_pid == shell_pid
 
     let cwd = if fg_pid > 0 {
         let link = std.sys.Fs.read_link("/proc/${fg_pid}/cwd") ?? ""
@@ -97,9 +156,18 @@ pub fn inspect_proc(shell_pid: u32, fallback_cwd: str) -> ProcInfo needs { std.s
         ""
     }
 
+    let is_shell = fg_pid == shell_pid && is_known_shell(comm)
+
     let cmdline: Vec<str> = if fg_pid > 0 && !is_shell {
         let raw_cmd = std.sys.Fs.read("/proc/${fg_pid}/cmdline") ?? []
-        parse_proc_cmdline(raw_cmd)
+        let parsed = parse_proc_cmdline(raw_cmd)
+        if parsed.len() > 0 && !parsed[0].contains("/") {
+            let exe = std.sys.Fs.read_link("/proc/${fg_pid}/exe") ?? ""
+            if exe.len() > 0 && !exe.ends_with(" (deleted)") && (std.sys.Fs.exists(exe) ?? false) {
+                parsed[0] = move exe
+            }
+        }
+        parsed
     } else {
         []
     }
