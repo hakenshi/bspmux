@@ -68,7 +68,7 @@ Why carry 30 years of legacy baggage, a plugin manager (`tpm`), and a 250-line `
 | **Runtime Dependencies (`ldd`)** | **1** (`libc.so.6` only) | **9** (`libevent`, `libncursesw`, `libutempter`, …) |
 | **Lines of Code** | **~5k lines of Blood** | **~80k+ lines of C** |
 
-### Benchmarks *(Actually Measured, Not Just "Trust Me Bro")*
+### Trust me bro benchmarks
 
 Measured on **AMD Ryzen 7 5700X · Arch Linux x86-64 · `tmux 3.8a` (`-f /dev/null`) · `bspmux 0.1.0` (`Blood 0.0.25`)** inside isolated `120×35` PTYs (medians across repeated runs):
 
