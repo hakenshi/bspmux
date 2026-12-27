@@ -331,24 +331,13 @@ pub fn draw_status_bar(mut g: terminal.Grid, info: StatusBarInfo) {
     }
 }
 
-/// Draws an elevated borderless card surface (OpenCode style) with a subtle bottom/right drop shadow.
+/// Draws a clean flat elevated card surface (no drop shadow).
 priv fn draw_elevated_card(mut g: terminal.Grid, r: Rect, bg: terminal.Color) {
     if r.w < 2 || r.h < 2 {
         return
     }
-    let sh_st = terminal.style_fg_bg(color_modal_faint(), color_modal_shadow())
-    let sp = std.text.Char(' ')
-    // Soft 1-cell drop shadow on right & bottom when within viewport.
-    if r.x + r.w < g.cols && r.y + 1 < g.rows {
-        let sh_h = if r.y + r.h < g.rows { r.h } else { g.rows - (r.y + 1) }
-        terminal.fill_rect(mut g, terminal.rect(r.x + r.w, r.y + 1, 1, sh_h), sp, sh_st)
-    }
-    if r.y + r.h < g.rows && r.x + 1 < g.cols {
-        let sh_w = if r.x + r.w < g.cols { r.w } else { g.cols - (r.x + 1) }
-        terminal.fill_rect(mut g, terminal.rect(r.x + 1, r.y + r.h, sh_w, 1), sp, sh_st)
-    }
     let bg_st = terminal.style_fg_bg(color_modal_fg(), bg)
-    terminal.fill_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), sp, bg_st)
+    terminal.fill_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), std.text.Char(' '), bg_st)
 }
 
 /// Computes the outer and inner rectangles of a centered popup terminal pane.
@@ -449,7 +438,7 @@ pub fn draw_palette_modal(
     let raw_h = list_h + 7
     let h = if raw_h > area.h { area.h } else { raw_h }
     let x = area.x + (area.w - w) / 2
-    let y = area.y + (area.h - h) / 4
+    let y = area.y + (area.h - h) / 2
     let box_r = Rect { x, y, w, h }
 
     let bg = color_modal_bg()
@@ -584,7 +573,7 @@ pub fn draw_prompt_modal(
     let w = if area.w > max_w + 6 { max_w } else if area.w > 12 { area.w - 6 } else { area.w }
     let h: u64 = if area.h >= 8 { 8 } else { area.h }
     let x = area.x + (area.w - w) / 2
-    let y = area.y + (area.h - h) / 3
+    let y = area.y + (area.h - h) / 2
     let box_r = Rect { x, y, w, h }
 
     let bg = color_modal_bg()

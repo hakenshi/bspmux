@@ -10,28 +10,32 @@ test "single pane fills entire area with no dividers" {
     assert lay.leaves[0].rect == area
 }
 
-test "auto_split chooses vertical for wide pane and horizontal for tall pane" {
+test "auto_split alternates vertical -> horizontal -> vertical -> horizontal regardless of ultrawide aspect" {
     let t = BspTree.single(1)
-    let area = Rect { x: 0, y: 0, w: 121, h: 40 }
-    // 121 >= 40 * 2 -> Vertical split (60 | 1 | 60)
+    // Even on an ultrawide 240x40 screen, splits must strictly alternate V -> H -> V -> H!
+    let area = Rect { x: 0, y: 0, w: 241, h: 41 }
     assert t.auto_split(1, 2, area)
     let lay1 = t.layout(area)
-    assert lay1.leaves.len() == 2
     assert lay1.dividers.len() == 1
     assert lay1.dividers[0].dir == .Vertical
-    assert lay1.dividers[0].x == 60
-    assert lay1.leaves[0].rect == Rect { x: 0, y: 0, w: 60, h: 40 }
-    assert lay1.leaves[1].rect == Rect { x: 61, y: 0, w: 60, h: 40 }
 
-    // Now pane 2 is 60x40 (60 < 80) -> Horizontal split!
+    // Pane 2 is 120x41 (still very wide!) — must still split Horizontal!
     assert t.auto_split(2, 3, area)
     let lay2 = t.layout(area)
-    assert lay2.leaves.len() == 3
     assert lay2.dividers.len() == 2
-    let .Some(r2) = lay2.rect_of(2) else { assert false }
-    let .Some(r3) = lay2.rect_of(3) else { assert false }
-    assert r2.x == 61 && r3.x == 61
-    assert r2.y + r2.h + 1 == r3.y
+    assert lay2.dividers[1].dir == .Horizontal
+
+    // Pane 3 -> must split Vertical!
+    assert t.auto_split(3, 4, area)
+    let lay3 = t.layout(area)
+    assert lay3.dividers.len() == 3
+    assert lay3.dividers[2].dir == .Vertical
+
+    // Pane 4 -> must split Horizontal!
+    assert t.auto_split(4, 5, area)
+    let lay4 = t.layout(area)
+    assert lay4.dividers.len() == 4
+    assert lay4.dividers[3].dir == .Horizontal
 }
 
 test "directional navigation across 3 panes" {

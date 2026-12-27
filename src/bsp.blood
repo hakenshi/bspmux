@@ -300,7 +300,7 @@ priv fn find_leaf_node(t: BspTree, idx: u64, pane_id: u64) -> Option<u64> {
     }
 }
 
-/// Auto-splits `target_pane_id` along its longest visual axis (terminal cells are ~2:1 tall:wide).
+/// Splits `target_pane_id` using classic alternating BSP dwindle (`Vertical -> Horizontal -> Vertical -> ...`).
 pub fn BspTree.auto_split(
     mut t: BspTree,
     target_pane_id: u64,
@@ -312,13 +312,15 @@ pub fn BspTree.auto_split(
         t.root = 0
         return true
     }
-    let lay = t.layout(area)
-    let dir = match lay.rect_of(target_pane_id) {
-        .Some(r) => {
-            if r.w >= r.h * 2 {
-                SplitDir.Vertical
-            } else {
-                SplitDir.Horizontal
+    let dir = match find_leaf_node(t, t.root, target_pane_id) {
+        .Some(leaf_idx) => match find_parent(t, t.root, leaf_idx) {
+            .Some(pinfo) => match t.nodes[pinfo.parent_idx] {
+                .Split { dir: .Vertical, .. } => SplitDir.Horizontal
+                .Split { dir: .Horizontal, .. } => SplitDir.Vertical
+                _ => SplitDir.Vertical
+            }
+            .None => {
+                if area.w >= area.h { SplitDir.Vertical } else { SplitDir.Horizontal }
             }
         }
         .None => SplitDir.Vertical
