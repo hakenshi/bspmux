@@ -136,16 +136,62 @@ Works with **zero configuration** out of the box — and when you want full exte
 
 > **Full reference &amp; examples:** read [**`docs/lua-api.md`**](docs/lua-api.md) for every theme key, option, event hook, context field, and imperative action.
 
-### Quick `~/.config/bspmux/init.lua`
+### Customization Example (`~/.config/bspmux/init.lua`)
 
 ```lua
-bspmux.theme({ accent = "#50dc78", bar_bg = "transparent" })
-bspmux.options({ shell = "/usr/bin/fish", layout = "bsp", master_ratio = 550 })
+-- 1. Custom theme ("#RRGGBB" or "transparent" to inherit terminal opacity/blur)
+bspmux.theme({
+  accent         = "#cba6f7", -- active divider, active workspace & palette highlight
+  border_dim     = "#45475a",
+  bar_bg         = "transparent",
+  bar_active_fg  = "#cdd6f4",
+  session_bg     = "#313244",
+  session_fg     = "#cba6f7",
+  root_fg        = "#89dceb",
+  modal_bg       = "#1e1e2e",
+  modal_foot_bg  = "#181825",
+  modal_input_bg = "#313244",
+  modal_sel_bg   = "#45475a",
+})
 
--- Floating scratchpad popups & command splits
+-- 2. Behavior & UI options
+bspmux.options({
+  shell        = "/usr/bin/fish",
+  layout       = "bsp",  -- "bsp", "master", "monocle", "fibonacci", or any Lua layout
+  master_ratio = 580,    -- default master width (58%) for master / fibonacci / Lua layouts
+  split_step   = 60,     -- keyboard resize step (Alt+Ctrl+h/j/k/l)
+  status_clock = true,
+  status_host  = false,  -- hide hostname for a cleaner status bar
+  popup_width  = 86,
+  popup_height = 84,
+})
+
+-- 3. Scratchpad popups, splits & Lua callback binds
 bspmux.bind("alt+g", "lazygit", { mode = "popup", label = "Lazygit" })
 bspmux.bind("alt+b", "btop",    { mode = "popup", label = "System Monitor" })
 bspmux.bind("alt+n", "nvim")
+
+bspmux.bind("alt+x", function(ctx)
+  bspmux.send_keys("clear && git status -sb\r")
+  bspmux.toast("git status · " .. ctx.cwd)
+end, { label = "Quick Git Status" })
+
+-- 4. Custom Command Palette workflow (Alt+Space -> "Dev Layout")
+bspmux.command("Dev Layout (Editor + Tests)", function(ctx)
+  bspmux.set_layout("master")
+  bspmux.split("blood test", { stay = true })
+  bspmux.toast("dev workspace ready in " .. ctx.cwd)
+end, { category = "Workflows", detail = "master + test runner" })
+
+-- 5. Dynamic status bar widget & lifecycle hook
+bspmux.status(function(ctx)
+  if ctx.pane_count <= 1 then return "" end
+  return { text = ctx.pane_count .. " panes", color = "#89dceb" }
+end)
+
+bspmux.on("layout_change", function(ctx)
+  bspmux.toast("layout -> " .. ctx.layout)
+end)
 ```
 
 ### Example Plugin: Custom Tiling Layouts ([`examples/plugins/layouts.lua`](examples/plugins/layouts.lua))
@@ -181,17 +227,6 @@ bspmux.layout("dwm", function(panes, area, opts)
     cy = cy + h + 1
   end
   return rects
-end)
-
--- Reactive status widget, custom Command Palette action & lifecycle hook
-bspmux.status(function(ctx)
-  return { text = ctx.pane_count .. " panes", color = "#74c2d6" }
-end)
-bspmux.command("Run Tests", function(ctx)
-  bspmux.split("blood test", { stay = true })
-end, { category = "Dev" })
-bspmux.on("layout_change", function(ctx)
-  bspmux.toast("layout -> " .. ctx.layout)
 end)
 ```
 
