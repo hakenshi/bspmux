@@ -14,6 +14,13 @@ test "parse_key_combo parses modifiers and keys" {
     assert parse_key_combo("invalidkeyname") == .None
 }
 
+test "parse_hex_color supports hex RGB and transparent" {
+    assert parse_hex_color("#50dc78") == .Some(terminal.rgb(80, 220, 120))
+    assert parse_hex_color("FF00aa") == .Some(terminal.rgb(255, 0, 170))
+    assert parse_hex_color("transparent") == .Some(terminal.Color.Default)
+    assert parse_hex_color("#zzz") == .None
+}
+
 test "eval_lua_config loads custom Lua binds and shell" {
     let src = """
 set_shell("/usr/bin/fish")
@@ -45,4 +52,89 @@ test "eval_lua_config surfaces syntax errors without crashing" {
     let cfg = eval_lua_config("bind('alt+g', )")
     assert cfg.error is .Some(_)
     assert cfg.binds.len() == 0
+}
+
+test "plugin API supports theme, options, commands, callbacks, hooks, and status widgets" {
+    let init_src = """
+bspmux.theme({
+    accent = "#ff5588",
+    bar_bg = "#101218",
+})
+bspmux.options({
+    split_step = 75,
+    status_clock = false,
+    popup_width = 90,
+})
+"""
+    let plugin_src = """
+bspmux.command("Run Tests", function(ctx)
+    bspmux.toast("testing " .. ctx.session .. " ws " .. ctx.workspace)
+    bspmux.send_keys("blood test\\n")
+end, { category = "Dev", shortcut = "Alt+t" })
+
+bspmux.on("pane_split", function(ctx)
+    bspmux.toast("panes=" .. ctx.pane_count)
+end)
+
+bspmux.status(function(ctx)
+    return { text = "P:" .. ctx.pane_count, color = "#74c2d6" }
+end)
+"""
+    let loaded = eval_lua_with_plugins(init_src, [("dev.lua", plugin_src)])
+    let cfg = loaded.0
+    let rt = loaded.1
+
+    assert cfg.error == .None
+    assert cfg.theme.border_active == terminal.rgb(255, 85, 136)
+    assert cfg.theme.bar_bg == terminal.rgb(16, 18, 24)
+    assert cfg.options.split_step == 75
+    assert !cfg.options.status_clock
+    assert cfg.options.popup_width == 90
+    assert cfg.loaded_plugins == ["dev.lua"]
+    assert cfg.has_status_widgets
+    assert cfg.has_event_hooks
+    assert cfg.commands.len() == 1
+    assert cfg.commands[0].title == "Run Tests"
+    assert cfg.commands[0].category == "Dev"
+    assert cfg.commands[0].has_callback
+
+    let ctx = LuaContext {
+        session: "work",
+        workspace: 2,
+        workspace_name: "api",
+        workspace_root: "/proj",
+        cwd: "/proj",
+        pane_count: 3,
+        cols: 120,
+        rows: 40,
+    }
+    let cmd_res = rt.invoke_callback(cfg.commands[0].id, ctx)
+    assert cmd_res.1 == .None
+    assert cmd_res.0.len() == 2
+
+    let hook_res = rt.emit_event("pane_split", ctx)
+    assert hook_res.1 == .None
+    assert hook_res.0.len() == 1
+
+    let segs = rt.eval_status(ctx)
+    assert segs.len() == 1
+    assert segs[0].text == "P:3"
+    assert segs[0].color == .Some(terminal.rgb(116, 194, 214))
+}
+
+test "load_config_and_plugins auto-discovers plugins directory in MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg/bspmux/plugins")?
+        std.sys.write_text("/cfg/bspmux/init.lua", "bspmux.options({ split_step = 60 })\n")?
+        std.sys.write_text("/cfg/bspmux/plugins/01_git.lua", "bspmux.bind('alt+g', 'lazygit', { mode = 'popup' })\n")?
+        std.sys.write_text("/cfg/bspmux/plugins/02_bar.lua", "bspmux.status('ready')\n")?
+
+        let loaded = load_config_and_plugins("/cfg/bspmux/init.lua")
+        let cfg = loaded.0
+        assert cfg.error == .None
+        assert cfg.options.split_step == 60
+        assert cfg.loaded_plugins.len() == 2
+        assert cfg.binds.len() == 1
+        assert cfg.has_status_widgets
+    }
 }

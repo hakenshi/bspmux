@@ -27,6 +27,8 @@ pub struct App {
     pub overlay: Overlay
     pub dragging_divider: Option<u64>
     pub config: Config
+    pub lua_rt: LuaRuntime
+    pub plugin_status: Vec<StatusSegment>
     pub data_dir: str
     pub config_path: str
     pub home: str
@@ -46,8 +48,171 @@ pub struct App {
 }
 
 pub fn App.pane_area(app: App) -> Rect {
-    let h = if app.rows > 1 { app.rows - 1 } else { 1 }
+    let h = if app.config.options.status_bar && app.rows > 1 { app.rows - 1 } else if app.rows > 0 { app.rows } else { 1 }
     Rect { x: 0, y: 0, w: app.cols, h }
+}
+
+pub fn App.lua_context(app: App) -> LuaContext {
+    let s_name = if app.active_session_idx < app.sessions.len() {
+        app.sessions[app.active_session_idx].name.clone()
+    } else {
+        "0"
+    }
+    let ws_num: u64 = 1
+    let ws_name = ""
+    let ws_root = ""
+    let pane_count: u64 = 0
+    if app.active_ws_idx() is .Some(wi) {
+        let s_idx = app.active_session_idx
+        ws_num = app.sessions[s_idx].workspaces[wi].number
+        ws_name = app.workspace_label(app.sessions[s_idx].workspaces[wi])
+        ws_root = app.sessions[s_idx].workspaces[wi].root.clone()
+        pane_count = app.sessions[s_idx].workspaces[wi].tree.pane_count()
+    }
+    let cwd = if app.focused_pane_id() is .Some(pid) {
+        if app.find_pane_idx(pid) is .Some(pi) {
+            app.panes[pi].cwd.clone()
+        } else {
+            ""
+        }
+    } else {
+        ""
+    }
+    LuaContext {
+        session: s_name,
+        workspace: ws_num,
+        workspace_name: ws_name,
+        workspace_root: ws_root,
+        cwd,
+        pane_count,
+        cols: app.cols,
+        rows: app.rows,
+    }
+}
+
+pub fn App.refresh_plugin_status(mut app: App) {
+    if !app.config.has_status_widgets {
+        if app.plugin_status.len() > 0 {
+            app.plugin_status = []
+            app.needs_render = true
+        }
+        return
+    }
+    let ctx = app.lua_context()
+    let next = app.lua_rt.eval_status(ctx)
+    let changed = next.len() != app.plugin_status.len()
+    if !changed {
+        for i in 0..next.len() {
+            if next[i].text != app.plugin_status[i].text || next[i].color != app.plugin_status[i].color {
+                changed = true
+                break
+            }
+        }
+    }
+    if changed {
+        app.plugin_status = move next
+        app.needs_render = true
+    }
+}
+
+pub fn App.apply_lua_actions(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    move actions: Vec<LuaAction>,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    for act in move actions {
+        match move act {
+            .Toast { message } => app.set_toast(message, now_ns)
+            .Split { cmd, argv, cwd, stay } => app.do_auto_split(mut poller, cmd, argv, cwd, stay, now_ns)
+            .Popup { label, cmd, argv, cwd, stay } => app.open_popup(mut poller, .None, label, cmd, argv, cwd, stay, now_ns)
+            .ClosePane => app.close_focused_pane(mut poller, now_ns)
+            .ToggleZoom => app.toggle_zoom()
+            .SwitchWorkspace { number } => app.switch_workspace(mut poller, number, now_ns)
+            .SwitchSession { name } => app.switch_session(mut poller, name, now_ns)
+            .NewSession => app.create_new_numbered_session(mut poller, now_ns)
+            .SetRoot { path } => {
+                if app.active_ws_idx() is .Some(wi) {
+                    let expanded = expand_tilde(path, app.home)
+                    if std.sys.Fs.exists(expanded) ?? false {
+                        app.sessions[app.active_session_idx].workspaces[wi].root = expanded.clone()
+                        app.save_now()
+                        app.set_toast("root: ${shorten_home(expanded, app.home)}", now_ns)
+                    }
+                }
+            }
+            .ClearRoot => {
+                if app.active_ws_idx() is .Some(wi) {
+                    app.sessions[app.active_session_idx].workspaces[wi].root = ""
+                    app.save_now()
+                    app.set_toast("workspace root cleared", now_ns)
+                }
+            }
+            .RenameWorkspace { name } => {
+                if app.active_ws_idx() is .Some(wi) {
+                    app.sessions[app.active_session_idx].workspaces[wi].name = name
+                    app.save_now()
+                    app.needs_render = true
+                }
+            }
+            .RenameSession { name } => app.rename_active_session(name, now_ns)
+            .SendKeys { text } => {
+                if app.focused_pane_id() is .Some(pid) {
+                    if app.find_pane_idx(pid) is .Some(pi) {
+                        let _ = try app.panes[pi].pty.write_all(text)
+                    }
+                }
+            }
+            .ReloadConfig => app.reload_config(mut poller, now_ns)
+            .Quit => {
+                app.save_now()
+                app.running = false
+            }
+        }
+    }
+    app.refresh_plugin_status()
+}
+
+pub fn App.emit_lua_event(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    event: str,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    if !app.config.has_event_hooks {
+        return
+    }
+    let ctx = app.lua_context()
+    let res = app.lua_rt.emit_event(event, ctx)
+    if res.1 is .Some(err) {
+        app.set_toast(err, now_ns)
+    }
+    if res.0.len() > 0 {
+        app.apply_lua_actions(mut poller, move res.0, now_ns)
+    }
+}
+
+pub fn App.reload_config(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    let loaded = load_config_and_plugins(app.config_path)
+    let reloaded = loaded.0
+    let rt = loaded.1
+    if reloaded.error is .Some(err) {
+        app.set_toast(err, now_ns)
+        return
+    }
+    let b_cnt = reloaded.binds.len()
+    let p_cnt = reloaded.loaded_plugins.len()
+    app.shell = default_shell(reloaded)
+    app.config = move reloaded
+    app.lua_rt = move rt
+    app.sync_active_layout_sizes()
+    app.refresh_plugin_status()
+    app.emit_lua_event(mut poller, "config_reload", now_ns)
+    app.set_toast("reloaded (${b_cnt} binds, ${p_cnt} plugins)", now_ns)
 }
 
 pub fn App.set_toast(mut app: App, msg: str, now_ns: u64) {
@@ -201,7 +366,7 @@ pub fn App.sync_active_layout_sizes(mut app: App) needs { pty.PtySys, std.os.Lib
     let area = app.pane_area()
     if app.popup_pane_id is .Some(ppid) {
         if app.find_pane_idx(ppid) is .Some(p_idx) {
-            let inner = popup_rects(area).1
+            let inner = popup_rects(area, app.config.options.popup_width, app.config.options.popup_height).1
             app.panes[p_idx].resize(inner.w, inner.h)
         }
     }
@@ -306,7 +471,7 @@ pub fn App.save_now(mut app: App) needs { std.sys.Fs } {
 }
 
 pub fn App.schedule_debounced_save(mut app: App, now_ns: u64) {
-    app.save_due_ns = now_ns + 150_000_000
+    app.save_due_ns = now_ns + app.config.options.save_debounce_ms * 1_000_000
 }
 
 /// Restores a `SavedSession` from disk into a live `Session` (spawning all saved panes).
@@ -347,7 +512,7 @@ pub fn App.restore_or_create_session(
                 }
                 let new_id = app.next_pane_id
                 app.next_pane_id += 1
-                let spawned: Option<Pane> = if sp.cmdline.len() > 0 {
+                let spawned: Option<Pane> = if app.config.options.auto_revive && sp.cmdline.len() > 0 {
                     match try Pane.spawn_command(
                         new_id,
                         app.shell,
@@ -465,7 +630,7 @@ pub fn App.do_auto_split(
     explicit_cwd: str,
     stay: bool,
     now_ns: u64,
-) needs { std.sys.Fs, std.sys.Poll, pty.PtySys, std.os.Libc } {
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
     let .Some(w_idx) = app.active_ws_idx() else { return }
     let s_idx = app.active_session_idx
     let area = app.pane_area()
@@ -491,6 +656,8 @@ pub fn App.do_auto_split(
             app.focus_pane(new_pid)
             app.sync_active_layout_sizes()
             app.save_now()
+            app.refresh_plugin_status()
+            app.emit_lua_event(mut poller, "pane_split", now_ns)
             app.needs_render = true
         }
         .Err(e) => {
@@ -523,7 +690,7 @@ pub fn App.open_popup(
         }
     }
     let area = app.pane_area()
-    let inner = popup_rects(area).1
+    let inner = popup_rects(area, app.config.options.popup_width, app.config.options.popup_height).1
     let spawn_cwd = app.resolve_spawn_cwd(explicit_cwd)
     let sess_name = app.sessions[app.active_session_idx].name.clone()
     let new_pid = app.next_pane_id
@@ -591,7 +758,8 @@ pub fn App.close_pane_in_workspace(
 pub fn App.close_focused_pane(
     mut app: App,
     mut poller: std.sys.Poller,
-) needs { std.sys.Fs, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
     if app.popup_pane_id is .Some(ppid) {
         app.close_pane_by_id(mut poller, ppid)
         app.popup_pane_id = .None
@@ -604,6 +772,10 @@ pub fn App.close_focused_pane(
     let s_idx = app.active_session_idx
     let fp = app.sessions[s_idx].workspaces[w_idx].focused_pane
     app.close_pane_in_workspace(mut poller, s_idx, w_idx, fp)
+    if app.running {
+        app.refresh_plugin_status()
+        app.emit_lua_event(mut poller, "pane_close", now_ns)
+    }
 }
 
 priv fn sort_workspaces(mut ws_list: Vec<Workspace>) {
@@ -616,7 +788,7 @@ pub fn App.switch_workspace(
     mut poller: std.sys.Poller,
     num: u64,
     now_ns: u64,
-) needs { std.sys.Fs, std.sys.Poll, pty.PtySys, std.os.Libc } {
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
     if num < 1 || num > 9 {
         return
     }
@@ -626,6 +798,8 @@ pub fn App.switch_workspace(
             app.sessions[s_idx].active_workspace = num
             app.sync_active_layout_sizes()
             app.save_now()
+            app.refresh_plugin_status()
+            app.emit_lua_event(mut poller, "workspace_switch", now_ns)
             app.needs_render = true
             return
         }
@@ -651,6 +825,8 @@ pub fn App.switch_workspace(
             app.sessions[s_idx].active_workspace = num
             app.sync_active_layout_sizes()
             app.save_now()
+            app.refresh_plugin_status()
+            app.emit_lua_event(mut poller, "workspace_switch", now_ns)
             app.needs_render = true
         }
         .Err(e) => {
@@ -727,7 +903,7 @@ pub fn App.switch_session(
     mut poller: std.sys.Poller,
     name: str,
     now_ns: u64,
-) needs { std.sys.Fs, std.sys.Poll, pty.PtySys, std.os.Libc } {
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
     if !is_valid_session_name(name) {
         app.set_toast("invalid session name", now_ns)
         return
@@ -739,6 +915,8 @@ pub fn App.switch_session(
             app.active_session_idx = idx
             app.sync_active_layout_sizes()
             app.save_now()
+            app.refresh_plugin_status()
+            app.emit_lua_event(mut poller, "session_switch", now_ns)
             app.set_toast("session: ${name}", now_ns)
         }
         .Err(e) => {
@@ -751,7 +929,7 @@ pub fn App.create_new_numbered_session(
     mut app: App,
     mut poller: std.sys.Poller,
     now_ns: u64,
-) needs { std.sys.Fs, std.sys.Poll, pty.PtySys, std.os.Libc } {
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
     let existing = app.all_session_names()
     let name = next_numbered_session_name(existing)
     app.switch_session(mut poller, name, now_ns)
@@ -960,9 +1138,13 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
 
     // User Lua binds
     for i in 0..app.config.binds.len() {
-        let mode_lbl = match app.config.binds[i].mode {
-            .Split => "split"
-            .Popup => "popup"
+        let mode_lbl = if app.config.binds[i].callback_id > 0 {
+            "lua"
+        } else {
+            match app.config.binds[i].mode {
+                .Split => "split"
+                .Popup => "popup"
+            }
         }
         items.push(PaletteItem {
             category: "Binds",
@@ -973,10 +1155,21 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
         })
     }
 
+    // Plugin-registered Command Palette entries (`bspmux.command(...)`)
+    for i in 0..app.config.commands.len() {
+        items.push(PaletteItem {
+            category: app.config.commands[i].category.clone(),
+            title: app.config.commands[i].title.clone(),
+            detail: app.config.commands[i].detail.clone(),
+            shortcut: app.config.commands[i].shortcut.clone(),
+            action: .RunPluginCommand { index: i },
+        })
+    }
+
     // System actions
     items.push(PaletteItem {
         category: "System",
-        title: "Reload init.lua",
+        title: "Reload init.lua & plugins",
         detail: "",
         shortcut: "",
         action: .ReloadConfig,
@@ -1006,8 +1199,18 @@ pub fn App.run_user_bind(
     mut poller: std.sys.Poller,
     idx: u64,
     now_ns: u64,
-) needs { std.sys.Fs, std.sys.Poll, pty.PtySys, std.os.Libc } {
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
     if idx >= app.config.binds.len() {
+        return
+    }
+    let cb_id = app.config.binds[idx].callback_id
+    if cb_id > 0 {
+        let ctx = app.lua_context()
+        let res = app.lua_rt.invoke_callback(cb_id, ctx)
+        if res.1 is .Some(err) {
+            app.set_toast(err, now_ns)
+        }
+        app.apply_lua_actions(mut poller, move res.0, now_ns)
         return
     }
     let mode = app.config.binds[idx].mode
@@ -1022,12 +1225,43 @@ pub fn App.run_user_bind(
     }
 }
 
+pub fn App.run_plugin_command(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    idx: u64,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    if idx >= app.config.commands.len() {
+        return
+    }
+    if app.config.commands[idx].has_callback {
+        let cb_id = app.config.commands[idx].id
+        let ctx = app.lua_context()
+        let res = app.lua_rt.invoke_callback(cb_id, ctx)
+        if res.1 is .Some(err) {
+            app.set_toast(err, now_ns)
+        }
+        app.apply_lua_actions(mut poller, move res.0, now_ns)
+        return
+    }
+    let mode = app.config.commands[idx].mode
+    let cmd_str = app.config.commands[idx].cmd_str.clone()
+    let argv = app.config.commands[idx].argv.clone()
+    let cwd = app.config.commands[idx].cwd.clone()
+    let stay = app.config.commands[idx].stay
+    let label = app.config.commands[idx].title.clone()
+    match mode {
+        .Split => app.do_auto_split(mut poller, cmd_str, argv, cwd, stay, now_ns)
+        .Popup => app.open_popup(mut poller, .None, label, cmd_str, argv, cwd, stay, now_ns)
+    }
+}
+
 pub fn App.execute_palette_action(
     mut app: App,
     mut poller: std.sys.Poller,
     move action: PaletteAction,
     now_ns: u64,
-) needs { std.sys.Fs, std.sys.Poll, pty.PtySys, std.os.Libc } {
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
     match move action {
         .SwitchSession { name } => app.switch_session(mut poller, name, now_ns)
         .NewSession => app.create_new_numbered_session(mut poller, now_ns)
@@ -1049,6 +1283,7 @@ pub fn App.execute_palette_action(
             if app.active_ws_idx() is .Some(wi) {
                 app.sessions[app.active_session_idx].workspaces[wi].root = cwd.clone()
                 app.save_now()
+                app.emit_lua_event(mut poller, "workspace_root_change", now_ns)
                 app.set_toast("root: ${shorten_home(cwd, app.home)}", now_ns)
             }
         }
@@ -1057,23 +1292,16 @@ pub fn App.execute_palette_action(
             if app.active_ws_idx() is .Some(wi) {
                 app.sessions[app.active_session_idx].workspaces[wi].root = ""
                 app.save_now()
+                app.emit_lua_event(mut poller, "workspace_root_change", now_ns)
                 app.set_toast("workspace root cleared", now_ns)
             }
         }
         .AutoSplit => app.do_auto_split(mut poller, "", [], "", false, now_ns)
         .ToggleZoom => app.toggle_zoom()
-        .ClosePane => app.close_focused_pane(mut poller)
-        .ReloadConfig => {
-            let reloaded = load_config_from(app.config_path)
-            if reloaded.error is .Some(err) {
-                app.set_toast(err, now_ns)
-            } else {
-                let count = reloaded.binds.len()
-                app.config = move reloaded
-                app.set_toast("init.lua reloaded (${count} binds)", now_ns)
-            }
-        }
+        .ClosePane => app.close_focused_pane(mut poller, now_ns)
+        .ReloadConfig => app.reload_config(mut poller, now_ns)
         .RunUserBind { index } => app.run_user_bind(mut poller, index, now_ns)
+        .RunPluginCommand { index } => app.run_plugin_command(mut poller, index, now_ns)
         .Quit => {
             app.save_now()
             app.running = false
@@ -1168,7 +1396,7 @@ pub fn App.handle_overlay_key(
     mods: u8,
     kind: u8,
     now_ns: u64,
-) needs { std.sys.Fs, std.sys.Poll, pty.PtySys, std.os.Libc } {
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
     if kind == terminal.KEY_RELEASE {
         return
     }
@@ -1325,7 +1553,7 @@ pub fn App.handle_key_event(
     key: u32,
     us_key: Option<u32>,
     now_ns: u64,
-) needs { std.sys.Fs, std.sys.Poll, pty.PtySys, std.os.Libc } {
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
     if !(app.overlay is .None) {
         app.handle_overlay_key(mut poller, code, mods, kind, now_ns)
         return
@@ -1346,7 +1574,7 @@ pub fn App.handle_key_event(
         }
         // Alt+q -> Close focused pane (or popup)
         if lc == 'q' && !has_shift {
-            app.close_focused_pane(mut poller)
+            app.close_focused_pane(mut poller, now_ns)
             return
         }
         // Alt+m -> Save all sessions & quit bspmux cleanly
@@ -1428,7 +1656,8 @@ pub fn App.handle_key_event(
                 let area = app.pane_area()
                 let fp = app.sessions[s_idx].workspaces[wi].focused_pane
                 if has_ctrl {
-                    if app.sessions[s_idx].workspaces[wi].tree.resize_pane(fp, dir, 50) {
+                    let step = app.config.options.split_step
+                    if app.sessions[s_idx].workspaces[wi].tree.resize_pane(fp, dir, step) {
                         app.sync_active_layout_sizes()
                         app.schedule_debounced_save(now_ns)
                         app.needs_render = true
@@ -1495,7 +1724,7 @@ pub fn App.handle_mouse_event(
     row_u32: u32,
     mods: u8,
     now_ns: u64,
-) needs { std.sys.Fs, std.sys.Poll, pty.PtySys, std.os.Libc } {
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
     let col = col_u32.to_u64()
     let row = row_u32.to_u64()
 
@@ -1551,7 +1780,7 @@ pub fn App.handle_mouse_event(
 
     // Popup pane mouse routing
     if app.popup_pane_id is .Some(ppid) {
-        let inner = popup_rects(area).1
+        let inner = popup_rects(area, app.config.options.popup_width, app.config.options.popup_height).1
         if inner.contains(col, row) {
             if app.find_pane_idx(ppid) is .Some(pi) {
                 let sent = app.panes[pi].send_mouse(kind, button, mods, col - inner.x, row - inner.y)
@@ -1708,14 +1937,22 @@ pub fn App.render(
                     }
                 }
             }
-            draw_dividers(mut screen.grid, area, lay.dividers, focused_rect)
+            draw_dividers(mut screen.grid, area, lay.dividers, focused_rect, app.config.theme)
         }
     }
 
     // Floating popup pane if open.
     if app.popup_pane_id is .Some(ppid) {
         if app.find_pane_idx(ppid) is .Some(pi) {
-            let inner = draw_popup_pane(mut screen.grid, area, app.panes[pi], app.popup_label)
+            let inner = draw_popup_pane(
+                mut screen.grid,
+                area,
+                app.panes[pi],
+                app.popup_label,
+                app.config.options.popup_width,
+                app.config.options.popup_height,
+                app.config.theme,
+            )
             active_scroll = app.panes[pi].scroll_offset()
             let c = app.panes[pi].term.cursor()
             if c.visible && active_scroll == 0 && c.col < inner.w && c.row < inner.h {
@@ -1730,31 +1967,36 @@ pub fn App.render(
     }
 
     // Status bar
-    let ws_tabs: Vec<StatusBarWs> = []
-    let s_idx = app.active_session_idx
-    let active_ws_num = app.sessions[s_idx].active_workspace
-    for ws in app.sessions[s_idx].workspaces {
-        ws_tabs.push(StatusBarWs {
-            number: ws.number,
-            label: app.workspace_label(ws),
-            active: ws.number == active_ws_num,
-        })
+    if app.config.options.status_bar {
+        let ws_tabs: Vec<StatusBarWs> = []
+        let s_idx = app.active_session_idx
+        let active_ws_num = app.sessions[s_idx].active_workspace
+        for ws in app.sessions[s_idx].workspaces {
+            ws_tabs.push(StatusBarWs {
+                number: ws.number,
+                label: app.workspace_label(ws),
+                active: ws.number == active_ws_num,
+            })
+        }
+        let active_toast = if app.toast.len() > 0 && now_ns < app.toast_until_ns {
+            app.toast.clone()
+        } else {
+            ""
+        }
+        draw_status_bar(mut screen.grid, StatusBarInfo {
+            session_name: app.sessions[s_idx].name.clone(),
+            workspaces: move ws_tabs,
+            workspace_root_short: active_root,
+            zoomed: active_zoomed,
+            scroll_offset: active_scroll,
+            toast: active_toast,
+            plugin_segments: app.plugin_status.clone(),
+            clock_text: app.clock_text.clone(),
+            hostname: app.hostname.clone(),
+            show_clock: app.config.options.status_clock,
+            show_host: app.config.options.status_host,
+        }, app.config.theme)
     }
-    let active_toast = if app.toast.len() > 0 && now_ns < app.toast_until_ns {
-        app.toast.clone()
-    } else {
-        ""
-    }
-    draw_status_bar(mut screen.grid, StatusBarInfo {
-        session_name: app.sessions[s_idx].name.clone(),
-        workspaces: move ws_tabs,
-        workspace_root_short: active_root,
-        zoomed: active_zoomed,
-        scroll_offset: active_scroll,
-        toast: active_toast,
-        clock_text: app.clock_text.clone(),
-        hostname: app.hostname.clone(),
-    })
 
     // Overlay modal (Command Palette / Session Switcher / Prompt)
     match app.overlay {
@@ -1769,14 +2011,14 @@ pub fn App.render(
             } else {
                 filtered.len() - 1
             }
-            let pos = draw_palette_modal(mut screen.grid, area, sessions_only, query, sel, items, filtered)
+            let pos = draw_palette_modal(mut screen.grid, area, sessions_only, query, sel, items, filtered, app.config.theme)
             cur_col = pos.0
             cur_row = pos.1
             cur_vis = true
             cur_shape = terminal.CursorShape.Bar
         }
         .Prompt { title, hint, value, .. } => {
-            let pos = draw_prompt_modal(mut screen.grid, area, title, hint, value)
+            let pos = draw_prompt_modal(mut screen.grid, area, title, hint, value, app.config.theme)
             cur_col = pos.0
             cur_row = pos.1
             cur_vis = true

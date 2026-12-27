@@ -16,6 +16,7 @@ pub enum PaletteAction {
     ClosePane
     ReloadConfig
     RunUserBind { index: u64 }
+    RunPluginCommand { index: u64 }
     Quit
 }
 

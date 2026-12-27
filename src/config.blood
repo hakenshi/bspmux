@@ -12,33 +12,170 @@ pub struct KeyCombo {
     pub mods: u8
 }
 
+@derive(Copy, Eq)
+pub struct Theme {
+    pub border_dim: terminal.Color
+    pub border_active: terminal.Color
+    pub bar_bg: terminal.Color
+    pub bar_fg: terminal.Color
+    pub bar_dim: terminal.Color
+    pub bar_active_fg: terminal.Color
+    pub session_bg: terminal.Color
+    pub session_fg: terminal.Color
+    pub root_fg: terminal.Color
+    pub warn_fg: terminal.Color
+    pub modal_bg: terminal.Color
+    pub modal_foot_bg: terminal.Color
+    pub modal_input_bg: terminal.Color
+    pub modal_sel_bg: terminal.Color
+    pub modal_fg: terminal.Color
+    pub modal_muted: terminal.Color
+    pub modal_faint: terminal.Color
+}
+
+pub fn Theme.default() -> Theme {
+    Theme {
+        border_dim: terminal.rgb(66, 71, 84),
+        border_active: terminal.rgb(80, 220, 120),
+        bar_bg: terminal.Color.Default,
+        bar_fg: terminal.rgb(166, 174, 192),
+        bar_dim: terminal.rgb(104, 112, 130),
+        bar_active_fg: terminal.rgb(236, 240, 248),
+        session_bg: terminal.rgb(34, 62, 46),
+        session_fg: terminal.rgb(112, 238, 148),
+        root_fg: terminal.rgb(116, 194, 214),
+        warn_fg: terminal.rgb(236, 186, 88),
+        modal_bg: terminal.rgb(24, 26, 33),
+        modal_foot_bg: terminal.rgb(18, 20, 26),
+        modal_input_bg: terminal.rgb(32, 35, 45),
+        modal_sel_bg: terminal.rgb(42, 62, 52),
+        modal_fg: terminal.rgb(232, 236, 244),
+        modal_muted: terminal.rgb(118, 126, 146),
+        modal_faint: terminal.rgb(82, 89, 106),
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct AppOptions {
+    pub split_step: u64 = 50
+    pub save_debounce_ms: u64 = 150
+    pub status_bar: bool = true
+    pub status_clock: bool = true
+    pub status_host: bool = true
+    pub auto_revive: bool = true
+    pub popup_width: u64 = 82
+    pub popup_height: u64 = 80
+}
+
 pub struct UserBind {
     pub combo_str: str
     pub combo: KeyCombo
     pub cmd_str: str
     pub argv: Vec<str>
+    pub callback_id: u64
     pub mode: SpawnMode
     pub stay: bool
     pub cwd: str
     pub label: str
 }
 
+pub struct PluginCommand {
+    pub id: u64
+    pub category: str
+    pub title: str
+    pub detail: str
+    pub shortcut: str
+    pub cmd_str: str
+    pub argv: Vec<str>
+    pub mode: SpawnMode
+    pub stay: bool
+    pub cwd: str
+    pub has_callback: bool
+}
+
+pub struct StatusSegment {
+    pub text: str
+    pub color: Option<terminal.Color>
+}
+
+pub enum LuaAction {
+    Toast { message: str }
+    Split { cmd: str, argv: Vec<str>, cwd: str, stay: bool }
+    Popup { label: str, cmd: str, argv: Vec<str>, cwd: str, stay: bool }
+    ClosePane
+    ToggleZoom
+    SwitchWorkspace { number: u64 }
+    SwitchSession { name: str }
+    NewSession
+    SetRoot { path: str }
+    ClearRoot
+    RenameWorkspace { name: str }
+    RenameSession { name: str }
+    SendKeys { text: str }
+    ReloadConfig
+    Quit
+}
+
+pub struct LuaContext {
+    pub session: str
+    pub workspace: u64
+    pub workspace_name: str
+    pub workspace_root: str
+    pub cwd: str
+    pub pane_count: u64
+    pub cols: u64
+    pub rows: u64
+}
+
 pub struct Config {
     pub binds: Vec<UserBind>
+    pub commands: Vec<PluginCommand>
     pub shell: Option<str>
+    pub theme: Theme
+    pub options: AppOptions
+    pub loaded_plugins: Vec<str>
+    pub has_status_widgets: bool
+    pub has_event_hooks: bool
     pub error: Option<str>
 }
 
+pub struct LuaRuntime {
+    pub vm: Option<lua.Vm>
+}
+
+pub fn LuaRuntime.empty() -> LuaRuntime {
+    LuaRuntime { vm: .None }
+}
+
 pub fn Config.default() -> Config {
-    Config { binds: [], shell: .None, error: .None }
+    Config {
+        binds: [],
+        commands: [],
+        shell: .None,
+        theme: Theme.default(),
+        options: AppOptions {},
+        loaded_plugins: [],
+        has_status_widgets: false,
+        has_event_hooks: false,
+        error: .None,
+    }
+}
+
+pub fn config_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) && xdg.len() > 0 {
+        return std.path.join(xdg, "bspmux")
+    }
+    let home = std.sys.Env.var("HOME") ?? "."
+    std.path.join(home, ".config/bspmux")
 }
 
 pub fn config_path() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) && xdg.len() > 0 {
-        return std.path.join(std.path.join(xdg, "bspmux"), "init.lua")
-    }
-    let home = std.sys.Env.var("HOME") ?? "."
-    std.path.join(std.path.join(home, ".config/bspmux"), "init.lua")
+    std.path.join(config_dir(), "init.lua")
+}
+
+pub fn plugins_dir(cfg_path: str) -> str {
+    let dir = std.path.parent(cfg_path) ?? "."
+    std.path.join(dir, "plugins")
 }
 
 priv fn ascii_lower_byte(b: u8) -> u8 {
@@ -55,6 +192,37 @@ priv fn ascii_lower_str(s: str) -> str {
         out.push_byte(ascii_lower_byte(s.byte(i)))
     }
     out.to_str() ?? s.clone()
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10)
+    } else {
+        .None
+    }
+}
+
+/// Parses `"#RRGGBB"` or `"transparent"` / `"default"` into a `terminal.Color`.
+pub fn parse_hex_color(spec: str) -> Option<terminal.Color> {
+    let s = ascii_lower_str(spec.trim())
+    if s == "transparent" || s == "default" || s == "none" {
+        return .Some(terminal.Color.Default)
+    }
+    let hex: view str = if s.starts_with("#") { s[1..] } else { s[..] }
+    if hex.len() != 6 {
+        return .None
+    }
+    let .Some(r1) = hex_nibble(hex.byte(0)) else { return .None }
+    let .Some(r2) = hex_nibble(hex.byte(1)) else { return .None }
+    let .Some(g1) = hex_nibble(hex.byte(2)) else { return .None }
+    let .Some(g2) = hex_nibble(hex.byte(3)) else { return .None }
+    let .Some(b1) = hex_nibble(hex.byte(4)) else { return .None }
+    let .Some(b2) = hex_nibble(hex.byte(5)) else { return .None }
+    .Some(terminal.rgb(r1 * 16 + r2, g1 * 16 + g2, b1 * 16 + b2))
 }
 
 /// Parses a key combo string like `"alt+g"`, `"alt+shift+t"`, `"alt+ctrl+f1"`.
@@ -138,7 +306,6 @@ pub fn key_combo_matches(combo: KeyCombo, code: u32, mods: u8, us_key: Option<u3
     }
     let relevant: u8 = terminal.MOD_ALT | terminal.MOD_CTRL | terminal.MOD_SHIFT | terminal.MOD_SUPER
     let mut_mods = mods & relevant
-    // Legacy terminals send Alt+Shift+A as uppercase 'A' with MOD_ALT (sometimes without MOD_SHIFT).
     let effective_mods = if code >= 'A' && code <= 'Z' {
         mut_mods | terminal.MOD_SHIFT
     } else {
@@ -149,20 +316,173 @@ pub fn key_combo_matches(combo: KeyCombo, code: u32, mods: u8, us_key: Option<u3
 
 const LUA_PRELUDE: str = """
 __bspmux_binds = {}
+__bspmux_commands = {}
+__bspmux_callbacks = {}
+__bspmux_hooks = {}
+__bspmux_status_fns = {}
+__bspmux_theme = {}
+__bspmux_opts = {}
+__bspmux_actions = {}
 __bspmux_shell = nil
-function bind(combo, cmd, opts)
+__bspmux_next_cb = 1
+
+bspmux = {}
+
+local function push_action(a)
+    __bspmux_actions[#__bspmux_actions + 1] = a
+end
+
+function bspmux.bind(combo, target, opts)
     opts = opts or {}
+    local cb_id = 0
+    local cmd = target
+    if type(target) == "function" then
+        cb_id = __bspmux_next_cb
+        __bspmux_next_cb = __bspmux_next_cb + 1
+        __bspmux_callbacks[cb_id] = target
+        cmd = ""
+    end
     __bspmux_binds[#__bspmux_binds + 1] = {
         combo = combo,
         cmd = cmd,
+        callback_id = cb_id,
         mode = opts.mode or "split",
         stay = opts.stay == true,
         cwd = opts.cwd or "",
         label = opts.label or ""
     }
 end
-function set_shell(path)
+
+function bspmux.command(title, target, opts)
+    opts = opts or {}
+    local id = #__bspmux_commands + 1
+    local cb_id = 0
+    local cmd = target
+    if type(target) == "function" then
+        cb_id = __bspmux_next_cb
+        __bspmux_next_cb = __bspmux_next_cb + 1
+        __bspmux_callbacks[cb_id] = target
+        cmd = ""
+    end
+    __bspmux_commands[id] = {
+        id = cb_id,
+        category = opts.category or "Plugins",
+        title = title,
+        detail = opts.detail or "",
+        shortcut = opts.shortcut or "",
+        cmd = cmd,
+        mode = opts.mode or "split",
+        stay = opts.stay == true,
+        cwd = opts.cwd or "",
+        has_callback = cb_id > 0
+    }
+end
+
+function bspmux.on(event, fn)
+    if type(event) ~= "string" or type(fn) ~= "function" then return end
+    if __bspmux_hooks[event] == nil then
+        __bspmux_hooks[event] = {}
+    end
+    local list = __bspmux_hooks[event]
+    list[#list + 1] = fn
+end
+
+function bspmux.status(fn)
+    if type(fn) == "function" then
+        __bspmux_status_fns[#__bspmux_status_fns + 1] = fn
+    elseif type(fn) == "string" then
+        local txt = fn
+        __bspmux_status_fns[#__bspmux_status_fns + 1] = function() return txt end
+    end
+end
+
+function bspmux.theme(tbl)
+    if type(tbl) ~= "table" then return end
+    for k, v in pairs(tbl) do
+        __bspmux_theme[k] = v
+    end
+end
+
+function bspmux.options(tbl)
+    if type(tbl) ~= "table" then return end
+    for k, v in pairs(tbl) do
+        __bspmux_opts[k] = v
+        if k == "shell" and type(v) == "string" then
+            __bspmux_shell = v
+        end
+    end
+end
+
+function bspmux.set_shell(path)
     __bspmux_shell = path
+end
+
+-- Imperative host actions callable from callbacks and hooks
+function bspmux.toast(msg) push_action({ kind = "toast", text = tostring(msg or "") }) end
+function bspmux.split(cmd, opts)
+    opts = opts or {}
+    push_action({ kind = "split", cmd = cmd or "", cwd = opts.cwd or "", stay = opts.stay == true })
+end
+function bspmux.popup(cmd, opts)
+    opts = opts or {}
+    push_action({ kind = "popup", label = opts.label or tostring(cmd or "popup"), cmd = cmd or "", cwd = opts.cwd or "", stay = opts.stay == true })
+end
+function bspmux.close_pane() push_action({ kind = "close_pane" }) end
+function bspmux.zoom() push_action({ kind = "zoom" }) end
+function bspmux.switch_workspace(n) push_action({ kind = "switch_workspace", number = n }) end
+function bspmux.switch_session(name) push_action({ kind = "switch_session", text = tostring(name or "") }) end
+function bspmux.new_session() push_action({ kind = "new_session" }) end
+function bspmux.set_root(path) push_action({ kind = "set_root", text = tostring(path or "") }) end
+function bspmux.clear_root() push_action({ kind = "clear_root" }) end
+function bspmux.rename_workspace(name) push_action({ kind = "rename_workspace", text = tostring(name or "") }) end
+function bspmux.rename_session(name) push_action({ kind = "rename_session", text = tostring(name or "") }) end
+function bspmux.send_keys(text) push_action({ kind = "send_keys", text = tostring(text or "") }) end
+function bspmux.reload() push_action({ kind = "reload" }) end
+function bspmux.quit() push_action({ kind = "quit" }) end
+
+-- Top-level ergonomic aliases (100% compatible with minimal init.lua)
+bind = bspmux.bind
+set_shell = bspmux.set_shell
+
+function __bspmux_invoke_cb(cb_id, ctx)
+    __bspmux_actions = {}
+    local fn = __bspmux_callbacks[cb_id]
+    if fn ~= nil then
+        fn(ctx)
+    end
+    return __bspmux_actions
+end
+
+function __bspmux_emit(event, ctx)
+    __bspmux_actions = {}
+    local list = __bspmux_hooks[event]
+    if list ~= nil then
+        for i = 1, #list do
+            list[i](ctx)
+        end
+    end
+    return __bspmux_actions
+end
+
+function __bspmux_eval_status(ctx)
+    local out = {}
+    for i = 1, #__bspmux_status_fns do
+        local res = __bspmux_status_fns[i](ctx)
+        if type(res) == "string" and #res > 0 then
+            out[#out + 1] = { text = res, color = "" }
+        elseif type(res) == "table" and type(res.text) == "string" and #res.text > 0 then
+            out[#out + 1] = { text = res.text, color = res.color or "" }
+        end
+    end
+    return out
+end
+
+function __bspmux_meta()
+    local hooks = 0
+    for _, list in pairs(__bspmux_hooks) do
+        hooks = hooks + #list
+    end
+    return { status_count = #__bspmux_status_fns, hook_count = hooks }
 end
 """
 
@@ -170,7 +490,6 @@ priv fn extract_string_array(val: lua.Value) -> Vec<str> {
     let out: Vec<str> = []
     match val {
         .Table(entries) => {
-            // Collect 1-based integer keyed entries in ascending order.
             let max_i: i64 = 0
             for e in entries {
                 if e.key.as_i64() is .Some(k) && k > max_i {
@@ -194,17 +513,10 @@ priv fn extract_string_array(val: lua.Value) -> Vec<str> {
     out
 }
 
-priv fn decode_bind_entry(v: lua.Value) -> Option<UserBind> {
-    let combo_str = match v.get_view("combo") {
-        .Some(cv) => cv.to_str() ?? ""
-        .None => ""
-    }
-    let .Some(combo) = parse_key_combo(combo_str) else {
-        return .None
-    }
+priv fn decode_cmd_field(v: lua.Value, field: str) -> (str, Vec<str>) {
     let cmd_str = ""
     let argv: Vec<str> = []
-    match v.get_view("cmd") {
+    match v.get_view(field) {
         .Some(cmd_v) => {
             if cmd_v.to_str() is .Some(s) {
                 cmd_str = move s
@@ -215,9 +527,30 @@ priv fn decode_bind_entry(v: lua.Value) -> Option<UserBind> {
                 }
             }
         }
-        .None => return .None
+        .None => ()
     }
-    if cmd_str.len() == 0 && argv.len() == 0 {
+    (cmd_str, argv)
+}
+
+priv fn decode_bind_entry(v: lua.Value) -> Option<UserBind> {
+    let combo_str = match v.get_view("combo") {
+        .Some(cv) => cv.to_str() ?? ""
+        .None => ""
+    }
+    let .Some(combo) = parse_key_combo(combo_str) else {
+        return .None
+    }
+    let cb_id: u64 = match v.get_view("callback_id") {
+        .Some(iv) => {
+            let n = iv.as_i64() ?? 0
+            if n > 0 { n.to_u64() } else { 0 }
+        }
+        .None => 0
+    }
+    let cmd_parts = decode_cmd_field(v, "cmd")
+    let cmd_str = cmd_parts.0
+    let argv = cmd_parts.1
+    if cb_id == 0 && cmd_str.len() == 0 && argv.len() == 0 {
         return .None
     }
     let mode_s = match v.get_view("mode") {
@@ -241,12 +574,19 @@ priv fn decode_bind_entry(v: lua.Value) -> Option<UserBind> {
         .Some(lv) => lv.to_str() ?? ""
         .None => ""
     }
-    let final_label = if label.len() > 0 { label } else { cmd_str.clone() }
+    let final_label = if label.len() > 0 {
+        label
+    } else if cmd_str.len() > 0 {
+        cmd_str.clone()
+    } else {
+        "Lua (${combo_str})"
+    }
     .Some(UserBind {
         combo_str,
         combo,
         cmd_str,
         argv,
+        callback_id: cb_id,
         mode,
         stay,
         cwd,
@@ -254,29 +594,251 @@ priv fn decode_bind_entry(v: lua.Value) -> Option<UserBind> {
     })
 }
 
-/// Evaluates Lua config source into a `Config` using Blood's built-in `pkg/lua` VM.
-pub fn eval_lua_config(src: str) -> Config {
-    let vm = match try lua.Vm.new() {
-        .Ok(v) => move v
-        .Err(e) => return Config { binds: [], shell: .None, error: .Some("lua init: ${e.message}") }
+priv fn decode_command_entry(v: lua.Value) -> Option<PluginCommand> {
+    let title = match v.get_view("title") {
+        .Some(tv) => tv.to_str() ?? ""
+        .None => ""
     }
-    let _ = match try vm.eval(LUA_PRELUDE) {
-        .Ok(v) => move v
-        .Err(e) => return Config { binds: [], shell: .None, error: .Some("lua prelude: ${e.message}") }
+    if title.len() == 0 {
+        return .None
     }
-    let _ = match try vm.eval(src) {
-        .Ok(v) => move v
-        .Err(e) => return Config { binds: [], shell: .None, error: .Some("init.lua: ${e.message}") }
+    let id: u64 = match v.get_view("id") {
+        .Some(iv) => {
+            let n = iv.as_i64() ?? 0
+            if n > 0 { n.to_u64() } else { 0 }
+        }
+        .None => 0
     }
+    let has_callback = match v.get_view("has_callback") {
+        .Some(bv) => bv.as_bool() ?? false
+        .None => false
+    }
+    let cmd_parts = decode_cmd_field(v, "cmd")
+    let cmd_str = cmd_parts.0
+    let argv = cmd_parts.1
+    if !has_callback && cmd_str.len() == 0 && argv.len() == 0 {
+        return .None
+    }
+    let category = match v.get_view("category") {
+        .Some(cv) => cv.to_str() ?? "Plugins"
+        .None => "Plugins"
+    }
+    let detail = match v.get_view("detail") {
+        .Some(dv) => dv.to_str() ?? ""
+        .None => ""
+    }
+    let shortcut = match v.get_view("shortcut") {
+        .Some(sv) => sv.to_str() ?? ""
+        .None => ""
+    }
+    let mode_s = match v.get_view("mode") {
+        .Some(mv) => mv.to_str() ?? "split"
+        .None => "split"
+    }
+    let mode = if ascii_lower_str(mode_s) == "popup" {
+        SpawnMode.Popup
+    } else {
+        SpawnMode.Split
+    }
+    let stay = match v.get_view("stay") {
+        .Some(sv) => sv.as_bool() ?? false
+        .None => false
+    }
+    let cwd = match v.get_view("cwd") {
+        .Some(cv) => cv.to_str() ?? ""
+        .None => ""
+    }
+    .Some(PluginCommand {
+        id,
+        category,
+        title,
+        detail,
+        shortcut,
+        cmd_str,
+        argv,
+        mode,
+        stay,
+        cwd,
+        has_callback,
+    })
+}
+
+priv fn apply_theme_table(mut th: Theme, v: lua.Value) {
+    match v {
+        .Table(entries) => {
+            for e in entries {
+                let .Some(k) = e.key.to_str() else { continue }
+                let .Some(val_s) = e.value.to_str() else { continue }
+                let .Some(col) = parse_hex_color(val_s) else { continue }
+                if k == "accent" || k == "border_active" {
+                    th.border_active = col
+                } else if k == "border_dim" {
+                    th.border_dim = col
+                } else if k == "bar_bg" {
+                    th.bar_bg = col
+                } else if k == "bar_fg" {
+                    th.bar_fg = col
+                } else if k == "bar_dim" {
+                    th.bar_dim = col
+                } else if k == "bar_active" || k == "bar_active_fg" {
+                    th.bar_active_fg = col
+                } else if k == "session_bg" {
+                    th.session_bg = col
+                } else if k == "session_fg" {
+                    th.session_fg = col
+                } else if k == "root_fg" {
+                    th.root_fg = col
+                } else if k == "warn_fg" {
+                    th.warn_fg = col
+                } else if k == "modal_bg" {
+                    th.modal_bg = col
+                } else if k == "modal_foot_bg" {
+                    th.modal_foot_bg = col
+                } else if k == "modal_input_bg" {
+                    th.modal_input_bg = col
+                } else if k == "modal_sel_bg" {
+                    th.modal_sel_bg = col
+                } else if k == "modal_fg" {
+                    th.modal_fg = col
+                } else if k == "modal_muted" {
+                    th.modal_muted = col
+                } else if k == "modal_faint" {
+                    th.modal_faint = col
+                }
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn apply_options_table(mut opts: AppOptions, v: lua.Value) {
+    match v {
+        .Table(entries) => {
+            for e in entries {
+                let .Some(k) = e.key.to_str() else { continue }
+                if k == "split_step" {
+                    if e.value.as_i64() is .Some(n) && n >= 10 && n <= 300 {
+                        opts.split_step = n.to_u64()
+                    }
+                } else if k == "save_debounce_ms" {
+                    if e.value.as_i64() is .Some(n) && n >= 10 && n <= 5000 {
+                        opts.save_debounce_ms = n.to_u64()
+                    }
+                } else if k == "status_bar" {
+                    if e.value.as_bool() is .Some(b) { opts.status_bar = b }
+                } else if k == "status_clock" {
+                    if e.value.as_bool() is .Some(b) { opts.status_clock = b }
+                } else if k == "status_host" {
+                    if e.value.as_bool() is .Some(b) { opts.status_host = b }
+                } else if k == "auto_revive" {
+                    if e.value.as_bool() is .Some(b) { opts.auto_revive = b }
+                } else if k == "popup_width" {
+                    if e.value.as_i64() is .Some(n) && n >= 30 && n <= 100 {
+                        opts.popup_width = n.to_u64()
+                    }
+                } else if k == "popup_height" {
+                    if e.value.as_i64() is .Some(n) && n >= 30 && n <= 100 {
+                        opts.popup_height = n.to_u64()
+                    }
+                }
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn context_to_lua(ctx: LuaContext) -> lua.Value {
+    lua.Value.Table([
+        lua.Entry { key: lua.Value.from_str("session"), value: lua.Value.from_str(ctx.session) },
+        lua.Entry { key: lua.Value.from_str("workspace"), value: lua.Value.from_i64(ctx.workspace.to_i64()) },
+        lua.Entry { key: lua.Value.from_str("workspace_name"), value: lua.Value.from_str(ctx.workspace_name) },
+        lua.Entry { key: lua.Value.from_str("workspace_root"), value: lua.Value.from_str(ctx.workspace_root) },
+        lua.Entry { key: lua.Value.from_str("cwd"), value: lua.Value.from_str(ctx.cwd) },
+        lua.Entry { key: lua.Value.from_str("pane_count"), value: lua.Value.from_i64(ctx.pane_count.to_i64()) },
+        lua.Entry { key: lua.Value.from_str("cols"), value: lua.Value.from_i64(ctx.cols.to_i64()) },
+        lua.Entry { key: lua.Value.from_str("rows"), value: lua.Value.from_i64(ctx.rows.to_i64()) },
+    ])
+}
+
+priv fn decode_actions(val: lua.Value) -> Vec<LuaAction> {
+    let out: Vec<LuaAction> = []
+    match val {
+        .Table(entries) => {
+            let max_i: i64 = 0
+            for e in entries {
+                if e.key.as_i64() is .Some(k) && k > max_i {
+                    max_i = k
+                }
+            }
+            let idx: i64 = 1
+            while idx <= max_i {
+                for e in entries {
+                    if e.key.as_i64() == .Some(idx) {
+                        if decode_single_action(e.value) is .Some(act) {
+                            out.push(move act)
+                        }
+                    }
+                }
+                idx += 1
+            }
+        }
+        _ => ()
+    }
+    out
+}
+
+priv fn decode_single_action(v: lua.Value) -> Option<LuaAction> {
+    let kind = match v.get_view("kind") {
+        .Some(kv) => kv.to_str() ?? ""
+        .None => ""
+    }
+    let text = match v.get_view("text") {
+        .Some(tv) => tv.to_str() ?? ""
+        .None => ""
+    }
+    if kind == "toast" {
+        return .Some(.Toast { message: text })
+    }
+    if kind == "split" {
+        let cp = decode_cmd_field(v, "cmd")
+        let cwd = match v.get_view("cwd") { .Some(cv) => cv.to_str() ?? "", .None => "" }
+        let stay = match v.get_view("stay") { .Some(sv) => sv.as_bool() ?? false, .None => false }
+        return .Some(.Split { cmd: cp.0, argv: cp.1, cwd, stay })
+    }
+    if kind == "popup" {
+        let cp = decode_cmd_field(v, "cmd")
+        let label = match v.get_view("label") { .Some(lv) => lv.to_str() ?? "popup", .None => "popup" }
+        let cwd = match v.get_view("cwd") { .Some(cv) => cv.to_str() ?? "", .None => "" }
+        let stay = match v.get_view("stay") { .Some(sv) => sv.as_bool() ?? false, .None => false }
+        return .Some(.Popup { label, cmd: cp.0, argv: cp.1, cwd, stay })
+    }
+    if kind == "close_pane" { return .Some(.ClosePane) }
+    if kind == "zoom" { return .Some(.ToggleZoom) }
+    if kind == "switch_workspace" {
+        let n = match v.get_view("number") { .Some(nv) => nv.as_i64() ?? 0, .None => 0 }
+        if n >= 1 && n <= 9 { return .Some(.SwitchWorkspace { number: n.to_u64() }) }
+        return .None
+    }
+    if kind == "switch_session" { return .Some(.SwitchSession { name: text }) }
+    if kind == "new_session" { return .Some(.NewSession) }
+    if kind == "set_root" { return .Some(.SetRoot { path: text }) }
+    if kind == "clear_root" { return .Some(.ClearRoot) }
+    if kind == "rename_workspace" { return .Some(.RenameWorkspace { name: text }) }
+    if kind == "rename_session" { return .Some(.RenameSession { name: text }) }
+    if kind == "send_keys" { return .Some(.SendKeys { text }) }
+    if kind == "reload" { return .Some(.ReloadConfig) }
+    if kind == "quit" { return .Some(.Quit) }
+    .None
+}
+
+priv fn extract_config_from_vm(mut vm: lua.Vm, move loaded_plugins: Vec<str>) -> Config {
     let binds: Vec<UserBind> = []
     if (try vm.get_global("__bspmux_binds")).ok() is .Some(bv) {
         match bv {
             .Table(entries) => {
                 let max_i: i64 = 0
                 for e in entries {
-                    if e.key.as_i64() is .Some(k) && k > max_i {
-                        max_i = k
-                    }
+                    if e.key.as_i64() is .Some(k) && k > max_i { max_i = k }
                 }
                 let idx: i64 = 1
                 while idx <= max_i {
@@ -293,23 +855,242 @@ pub fn eval_lua_config(src: str) -> Config {
             _ => ()
         }
     }
+
+    let commands: Vec<PluginCommand> = []
+    if (try vm.get_global("__bspmux_commands")).ok() is .Some(cv) {
+        match cv {
+            .Table(entries) => {
+                let max_i: i64 = 0
+                for e in entries {
+                    if e.key.as_i64() is .Some(k) && k > max_i { max_i = k }
+                }
+                let idx: i64 = 1
+                while idx <= max_i {
+                    for e in entries {
+                        if e.key.as_i64() == .Some(idx) {
+                            if decode_command_entry(e.value) is .Some(pc) {
+                                commands.push(move pc)
+                            }
+                        }
+                    }
+                    idx += 1
+                }
+            }
+            _ => ()
+        }
+    }
+
+    let theme = Theme.default()
+    if (try vm.get_global("__bspmux_theme")).ok() is .Some(tv) {
+        apply_theme_table(mut theme, tv)
+    }
+
+    let options = AppOptions {}
+    if (try vm.get_global("__bspmux_opts")).ok() is .Some(ov) {
+        apply_options_table(mut options, ov)
+    }
+
     let shell: Option<str> = match (try vm.get_global("__bspmux_shell")).ok() {
         .Some(sv) => {
             if sv.to_str() is .Some(s) && s.len() > 0 { .Some(move s) } else { .None }
         }
         .None => .None
     }
-    Config { binds, shell, error: .None }
+
+    let has_status_widgets = false
+    let has_event_hooks = false
+    if (try vm.call("__bspmux_meta", [])).ok() is .Some(mv) {
+        if mv.get_view("status_count") is .Some(sc) {
+            has_status_widgets = (sc.as_i64() ?? 0) > 0
+        }
+        if mv.get_view("hook_count") is .Some(hc) {
+            has_event_hooks = (hc.as_i64() ?? 0) > 0
+        }
+    }
+
+    Config {
+        binds,
+        commands,
+        shell,
+        theme,
+        options,
+        loaded_plugins,
+        has_status_widgets,
+        has_event_hooks,
+        error: .None,
+    }
 }
 
-/// Loads `~/.config/bspmux/init.lua` if it exists; missing file returns clean defaults.
-pub fn load_config_from(path: str) -> Config needs { std.sys.Fs } {
-    if !(std.sys.Fs.exists(path) ?? false) {
-        return Config.default()
+/// Evaluates Lua config + optional plugin scripts, returning both parsed `Config` and live `LuaRuntime`.
+pub fn eval_lua_with_plugins(init_src: str, plugins: [(str, str)]) -> (Config, LuaRuntime) {
+    let vm = match try lua.Vm.new() {
+        .Ok(v) => move v
+        .Err(e) => return (
+            Config { error: .Some("lua init: ${e.message}"), ..Config.default() },
+            LuaRuntime.empty(),
+        )
     }
-    let src = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { kind, .. } => return Config { binds: [], shell: .None, error: .Some("read init.lua: $kind") }
-        std.Malformed { .. } => return Config { binds: [], shell: .None, error: .Some("read init.lua: invalid UTF-8") }
+    let _ = match try vm.eval(LUA_PRELUDE) {
+        .Ok(v) => move v
+        .Err(e) => return (
+            Config { error: .Some("lua prelude: ${e.message}"), ..Config.default() },
+            LuaRuntime.empty(),
+        )
     }
-    eval_lua_config(src)
+    if init_src.len() > 0 {
+        let _ = match try vm.eval(init_src) {
+            .Ok(v) => move v
+            .Err(e) => return (
+                Config { error: .Some("init.lua: ${e.message}"), ..Config.default() },
+                LuaRuntime.empty(),
+            )
+        }
+    }
+    let loaded_names: Vec<str> = []
+    let first_err: Option<str> = .None
+    for p in plugins {
+        let pname = p.0
+        let psrc = p.1
+        match try vm.eval(psrc) {
+            .Ok(_) => loaded_names.push(pname.clone())
+            .Err(e) => {
+                if first_err is .None {
+                    first_err = .Some("${pname}: ${e.message}")
+                }
+            }
+        }
+    }
+    let cfg = extract_config_from_vm(mut vm, move loaded_names)
+    let final_cfg = match first_err {
+        .Some(err) => Config { error: .Some(err), ..cfg }
+        .None => move cfg
+    }
+    (move final_cfg, LuaRuntime { vm: .Some(move vm) })
+}
+
+/// Convenience pure evaluator for single-file Lua config (used in tests).
+pub fn eval_lua_config(src: str) -> Config {
+    let res = eval_lua_with_plugins(src, [])
+    res.0
+}
+
+/// Loads `~/.config/bspmux/init.lua` and every `*.lua` file in `~/.config/bspmux/plugins/`.
+pub fn load_config_and_plugins(cfg_path: str) -> (Config, LuaRuntime) needs { std.sys.Fs } {
+    let init_src = if std.sys.Fs.exists(cfg_path) ?? false {
+        std.sys.Fs.read_text(cfg_path) catch {
+            std.sys.IoError { kind, .. } => return (
+                Config { error: .Some("read init.lua: $kind"), ..Config.default() },
+                LuaRuntime.empty(),
+            )
+            std.Malformed { .. } => return (
+                Config { error: .Some("read init.lua: invalid UTF-8"), ..Config.default() },
+                LuaRuntime.empty(),
+            )
+        }
+    } else {
+        ""
+    }
+
+    let pdir = plugins_dir(cfg_path)
+    let plugin_files: Vec<str> = []
+    if std.sys.Fs.exists(pdir) ?? false {
+        let entries = std.sys.Fs.list(pdir) ?? []
+        for e in entries {
+            if e.name.ends_with(".lua") && !e.name.starts_with(".") {
+                plugin_files.push(e.name.clone())
+            }
+        }
+    }
+    plugin_files.sort()
+
+    let plugins: Vec<(str, str)> = []
+    for fname in plugin_files {
+        let fpath = std.path.join(pdir, fname)
+        if (try std.sys.Fs.read_text(fpath)).ok() is .Some(psrc) {
+            plugins.push((fname.clone(), move psrc))
+        }
+    }
+
+    if init_src.len() == 0 && plugins.len() == 0 {
+        return (Config.default(), LuaRuntime.empty())
+    }
+    eval_lua_with_plugins(init_src, plugins)
+}
+
+pub fn LuaRuntime.invoke_callback(
+    mut rt: LuaRuntime,
+    cb_id: u64,
+    ctx: LuaContext,
+) -> (Vec<LuaAction>, Option<str>) {
+    if cb_id == 0 {
+        return ([], .None)
+    }
+    let .Some(vm) = std.mem.take(mut rt.vm) else {
+        return ([], .None)
+    }
+    let args: Vec<lua.Value> = [lua.Value.from_i64(cb_id.to_i64()), context_to_lua(ctx)]
+    let res = match try vm.call("__bspmux_invoke_cb", args) {
+        .Ok(val) => (decode_actions(val), .None)
+        .Err(e) => ([], .Some("lua: ${e.message}"))
+    }
+    rt.vm = .Some(move vm)
+    res
+}
+
+pub fn LuaRuntime.emit_event(
+    mut rt: LuaRuntime,
+    event: str,
+    ctx: LuaContext,
+) -> (Vec<LuaAction>, Option<str>) {
+    let .Some(vm) = std.mem.take(mut rt.vm) else {
+        return ([], .None)
+    }
+    let args: Vec<lua.Value> = [lua.Value.from_str(event), context_to_lua(ctx)]
+    let res = match try vm.call("__bspmux_emit", args) {
+        .Ok(val) => (decode_actions(val), .None)
+        .Err(e) => ([], .Some("lua hook(${event}): ${e.message}"))
+    }
+    rt.vm = .Some(move vm)
+    res
+}
+
+pub fn LuaRuntime.eval_status(mut rt: LuaRuntime, ctx: LuaContext) -> Vec<StatusSegment> {
+    let .Some(vm) = std.mem.take(mut rt.vm) else {
+        return []
+    }
+    let segs: Vec<StatusSegment> = []
+    let args: Vec<lua.Value> = [context_to_lua(ctx)]
+    if (try vm.call("__bspmux_eval_status", args)).ok() is .Some(val) {
+        match val {
+            .Table(entries) => {
+                let max_i: i64 = 0
+                for e in entries {
+                    if e.key.as_i64() is .Some(k) && k > max_i { max_i = k }
+                }
+                let idx: i64 = 1
+                while idx <= max_i {
+                    for e in entries {
+                        if e.key.as_i64() == .Some(idx) {
+                            let text = match e.value.get_view("text") {
+                                .Some(tv) => tv.to_str() ?? ""
+                                .None => ""
+                            }
+                            if text.len() > 0 {
+                                let col_s = match e.value.get_view("color") {
+                                    .Some(cv) => cv.to_str() ?? ""
+                                    .None => ""
+                                }
+                                let col: Option<terminal.Color> = if col_s.len() > 0 { parse_hex_color(col_s) } else { .None }
+                                segs.push(StatusSegment { text, color: col })
+                            }
+                        }
+                    }
+                    idx += 1
+                }
+            }
+            _ => ()
+        }
+    }
+    rt.vm = .Some(move vm)
+    segs
 }

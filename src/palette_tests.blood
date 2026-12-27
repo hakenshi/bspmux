@@ -34,7 +34,7 @@ test "draw_dividers highlights active pane borders green and connects T-junction
     assert t.auto_split(2, 3, area)
     let lay = t.layout(area)
     let r2 = lay.rect_of(2)
-    draw_dividers(mut g, area, lay.dividers, r2)
+    draw_dividers(mut g, area, lay.dividers, r2, Theme.default())
 
     // Junction at (11, 5) where vertical divider meets horizontal divider on the right should be ├ (0x251C).
     let jcell = terminal.cell(g, 11, 5)
@@ -60,9 +60,10 @@ test "draw_status_bar spaces workspaces evenly without exponential drift" {
         zoomed: false,
         scroll_offset: 0,
         toast: "",
+        plugin_segments: [],
         clock_text: "Dec 27 18:20",
         hostname: "makima",
-    })
+    }, Theme.default())
     // Layout on row 9: " " (col 0), " 0 " (cols 1..4), " │ " (cols 4..7), "1:agy" (cols 7..12),
     // "  " (cols 12..14), "2:fish" (cols 14..20), "  " (cols 20..22), "3:nvim" (cols 22..28).
     assert terminal.cell_text(g, 7, 9) == "1"

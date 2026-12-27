@@ -149,6 +149,7 @@ pub fn draw_dividers(
     area: Rect,
     dividers: [Divider],
     focused_rect: Option<Rect>,
+    theme: Theme,
 ) {
     if dividers.len() == 0 || area.w == 0 || area.h == 0 {
         return
@@ -182,8 +183,8 @@ pub fn draw_dividers(
         }
     }
 
-    let dim_st = terminal.style_fg(color_border_dim())
-    let act_st = terminal.style_fg(color_border_active())
+    let dim_st = terminal.style_fg(theme.border_dim)
+    let act_st = terminal.style_fg(theme.border_active)
 
     // Second pass: compute 4-neighbor connections so T-junctions & crosses connect cleanly.
     for ly in 0..area.h {
@@ -240,34 +241,45 @@ pub struct StatusBarInfo {
     pub zoomed: bool
     pub scroll_offset: u64
     pub toast: str
+    pub plugin_segments: Vec<StatusSegment>
     pub clock_text: str
     pub hostname: str
+    pub show_clock: bool = true
+    pub show_host: bool = true
 }
 
-/// Draws the 1-line Spartan bottom status bar (transparent background so it blends into any terminal).
-pub fn draw_status_bar(mut g: terminal.Grid, info: StatusBarInfo) {
+/// Draws the 1-line Spartan bottom status bar (respecting user Lua theme & plugin segments).
+pub fn draw_status_bar(mut g: terminal.Grid, info: StatusBarInfo, theme: Theme) {
     if g.rows == 0 || g.cols == 0 {
         return
     }
     let y = g.rows - 1
-    let bg = terminal.Color.Default
-    let base_st = terminal.style_fg_bg(color_bar_fg(), bg)
-    let dim_st = terminal.style_fg_bg(color_bar_dim(), bg)
-    let sep_st = terminal.style_fg_bg(color_border_dim(), bg)
-    let act_num_st = terminal.style_full(color_border_active(), bg, terminal.ATTR_BOLD)
-    let act_lbl_st = terminal.style_full(color_bar_active_fg(), bg, terminal.ATTR_BOLD)
-    let sess_st = terminal.style_full(color_session_fg(), color_session_bg(), terminal.ATTR_BOLD)
-    let root_st = terminal.style_fg_bg(color_root_fg(), bg)
-    let warn_st = terminal.style_full(color_warn_fg(), bg, terminal.ATTR_BOLD)
-    let zoom_st = terminal.style_full(color_border_active(), bg, terminal.ATTR_BOLD)
+    let bg = theme.bar_bg
+    let base_st = terminal.style_fg_bg(theme.bar_fg, bg)
+    let dim_st = terminal.style_fg_bg(theme.bar_dim, bg)
+    let sep_st = terminal.style_fg_bg(theme.border_dim, bg)
+    let act_num_st = terminal.style_full(theme.border_active, bg, terminal.ATTR_BOLD)
+    let act_lbl_st = terminal.style_full(theme.bar_active_fg, bg, terminal.ATTR_BOLD)
+    let sess_st = terminal.style_full(theme.session_fg, theme.session_bg, terminal.ATTR_BOLD)
+    let root_st = terminal.style_fg_bg(theme.root_fg, bg)
+    let warn_st = terminal.style_full(theme.warn_fg, bg, terminal.ATTR_BOLD)
+    let zoom_st = terminal.style_full(theme.border_active, bg, terminal.ATTR_BOLD)
 
     terminal.fill_rect(mut g, terminal.rect(0, y, g.cols, 1), std.text.Char(' '), base_st)
 
-    // Right side: "Dec 27 18:18  makima "
-    let right_text = "${info.clock_text}  ${info.hostname} "
+    // Right side: optional clock + optional hostname
+    let right_text = if info.show_clock && info.show_host {
+        "${info.clock_text}  ${info.hostname} "
+    } else if info.show_clock {
+        "${info.clock_text} "
+    } else if info.show_host {
+        "${info.hostname} "
+    } else {
+        ""
+    }
     let right_w = right_text.len()
-    let right_x = if g.cols > right_w + 2 { g.cols - right_w } else { g.cols }
-    if right_x < g.cols {
+    let right_x = if right_w > 0 && g.cols > right_w + 2 { g.cols - right_w } else { g.cols }
+    if right_x < g.cols && right_w > 0 {
         let _ = terminal.put_str_clipped(mut g, right_x, y, g.cols - right_x, right_text, dim_st)
     }
 
@@ -325,6 +337,17 @@ pub fn draw_status_bar(mut g: terminal.Grid, info: StatusBarInfo) {
         x = terminal.put_str_clipped(mut g, x, y, limit - x, sc, warn_st)
     }
 
+    // Dynamic Lua plugin status segments
+    for seg in info.plugin_segments {
+        if x + 5 >= limit { break }
+        x = terminal.put_str_clipped(mut g, x, y, limit - x, "  ·  ", sep_st)
+        if x < limit {
+            let seg_fg = seg.color ?? theme.bar_fg
+            let seg_st = terminal.style_fg_bg(seg_fg, bg)
+            x = terminal.put_str_clipped(mut g, x, y, limit - x, seg.text, seg_st)
+        }
+    }
+
     if info.toast.len() > 0 && x + 5 < limit {
         let toast_txt = "  ·  ${info.toast}"
         let _ = terminal.put_str_clipped(mut g, x, y, limit - x, toast_txt, warn_st)
@@ -332,18 +355,20 @@ pub fn draw_status_bar(mut g: terminal.Grid, info: StatusBarInfo) {
 }
 
 /// Draws a clean flat elevated card surface (no drop shadow).
-priv fn draw_elevated_card(mut g: terminal.Grid, r: Rect, bg: terminal.Color) {
+priv fn draw_elevated_card(mut g: terminal.Grid, r: Rect, theme: Theme) {
     if r.w < 2 || r.h < 2 {
         return
     }
-    let bg_st = terminal.style_fg_bg(color_modal_fg(), bg)
+    let bg_st = terminal.style_fg_bg(theme.modal_fg, theme.modal_bg)
     terminal.fill_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), std.text.Char(' '), bg_st)
 }
 
 /// Computes the outer and inner rectangles of a centered popup terminal pane.
-pub fn popup_rects(area: Rect) -> (Rect, Rect) {
-    let w = if area.w > 20 { (area.w * 82) / 100 } else { area.w }
-    let h = if area.h > 10 { (area.h * 80) / 100 } else { area.h }
+pub fn popup_rects(area: Rect, w_pct: u64, h_pct: u64) -> (Rect, Rect) {
+    let wp = if w_pct < 30 { 30 } else if w_pct > 100 { 100 } else { w_pct }
+    let hp = if h_pct < 30 { 30 } else if h_pct > 100 { 100 } else { h_pct }
+    let w = if area.w > 20 { (area.w * wp) / 100 } else { area.w }
+    let h = if area.h > 10 { (area.h * hp) / 100 } else { area.h }
     let final_w = if w < 10 { area.w } else { w }
     let final_h = if h < 6 { area.h } else { h }
     let x = area.x + (area.w - final_w) / 2
@@ -358,16 +383,24 @@ pub fn popup_rects(area: Rect) -> (Rect, Rect) {
 }
 
 /// Draws a sleek elevated floating popup pane (for Lua `{ mode = "popup" }` binds).
-pub fn draw_popup_pane(mut g: terminal.Grid, area: Rect, pane: Pane, label: str) -> Rect {
-    let rects = popup_rects(area)
+pub fn draw_popup_pane(
+    mut g: terminal.Grid,
+    area: Rect,
+    pane: Pane,
+    label: str,
+    w_pct: u64,
+    h_pct: u64,
+    theme: Theme,
+) -> Rect {
+    let rects = popup_rects(area, w_pct, h_pct)
     let outer = rects.0
     let inner = rects.1
-    draw_elevated_card(mut g, outer, color_modal_bg())
+    draw_elevated_card(mut g, outer, theme)
 
     if outer.w > 8 && outer.h >= 3 {
-        let bar_st = terminal.style_fg_bg(color_modal_muted(), color_modal_foot_bg())
-        let title_st = terminal.style_full(color_modal_fg(), color_modal_foot_bg(), terminal.ATTR_BOLD)
-        let dot_st = terminal.style_full(color_border_active(), color_modal_foot_bg(), terminal.ATTR_BOLD)
+        let bar_st = terminal.style_fg_bg(theme.modal_muted, theme.modal_foot_bg)
+        let title_st = terminal.style_full(theme.modal_fg, theme.modal_foot_bg, terminal.ATTR_BOLD)
+        let dot_st = terminal.style_full(theme.border_active, theme.modal_foot_bg, terminal.ATTR_BOLD)
         terminal.fill_rect(mut g, terminal.rect(outer.x, outer.y, outer.w, 1), std.text.Char(' '), bar_st)
         let _ = terminal.put_str_clipped(mut g, outer.x + 2, outer.y, 2, "● ", dot_st)
         let hint = "Alt+q close"
@@ -403,6 +436,7 @@ pub fn draw_palette_modal(
     selected: u64,
     items: [PaletteItem],
     filtered: [u64],
+    theme: Theme,
 ) -> (u64, u64) {
     // Build visual rows (inserting clean section headers when categories change).
     let rows_plan: Vec<PaletteRow> = []
@@ -434,29 +468,28 @@ pub fn draw_palette_modal(
     } else {
         max_list_h
     }
-    // Layout: top pad(1) + header(1) + gap(1) + search(1) + gap(1) + list_h + gap(1) + footer(1) = list_h + 7
     let raw_h = list_h + 7
     let h = if raw_h > area.h { area.h } else { raw_h }
     let x = area.x + (area.w - w) / 2
     let y = area.y + (area.h - h) / 2
     let box_r = Rect { x, y, w, h }
 
-    let bg = color_modal_bg()
-    let bg_st = terminal.style_fg_bg(color_modal_fg(), bg)
-    let title_st = terminal.style_full(color_modal_fg(), bg, terminal.ATTR_BOLD)
-    let muted_st = terminal.style_fg_bg(color_modal_muted(), bg)
-    let faint_st = terminal.style_fg_bg(color_modal_faint(), bg)
-    let sec_st = terminal.style_full(color_border_active(), bg, terminal.ATTR_BOLD)
-    let input_st = terminal.style_fg_bg(color_modal_fg(), color_modal_input_bg())
-    let ph_st = terminal.style_fg_bg(color_modal_faint(), color_modal_input_bg())
-    let sel_bg = color_modal_sel_bg()
-    let sel_st = terminal.style_full(color_modal_fg(), sel_bg, terminal.ATTR_BOLD)
-    let sel_bar_st = terminal.style_full(color_border_active(), sel_bg, terminal.ATTR_BOLD)
-    let sel_mut_st = terminal.style_fg_bg(color_session_fg(), sel_bg)
-    let foot_st = terminal.style_fg_bg(color_modal_faint(), color_modal_foot_bg())
-    let foot_key_st = terminal.style_fg_bg(color_modal_muted(), color_modal_foot_bg())
+    let bg = theme.modal_bg
+    let bg_st = terminal.style_fg_bg(theme.modal_fg, bg)
+    let title_st = terminal.style_full(theme.modal_fg, bg, terminal.ATTR_BOLD)
+    let muted_st = terminal.style_fg_bg(theme.modal_muted, bg)
+    let faint_st = terminal.style_fg_bg(theme.modal_faint, bg)
+    let sec_st = terminal.style_full(theme.border_active, bg, terminal.ATTR_BOLD)
+    let input_st = terminal.style_fg_bg(theme.modal_fg, theme.modal_input_bg)
+    let ph_st = terminal.style_fg_bg(theme.modal_faint, theme.modal_input_bg)
+    let sel_bg = theme.modal_sel_bg
+    let sel_st = terminal.style_full(theme.modal_fg, sel_bg, terminal.ATTR_BOLD)
+    let sel_bar_st = terminal.style_full(theme.border_active, sel_bg, terminal.ATTR_BOLD)
+    let sel_mut_st = terminal.style_fg_bg(theme.session_fg, sel_bg)
+    let foot_st = terminal.style_fg_bg(theme.modal_faint, theme.modal_foot_bg)
+    let foot_key_st = terminal.style_fg_bg(theme.modal_muted, theme.modal_foot_bg)
 
-    draw_elevated_card(mut g, box_r, bg)
+    draw_elevated_card(mut g, box_r, theme)
     if w < 14 || h < 7 {
         return (x + 2, y + 2)
     }
@@ -568,6 +601,7 @@ pub fn draw_prompt_modal(
     title: str,
     hint: str,
     value: str,
+    theme: Theme,
 ) -> (u64, u64) {
     let max_w: u64 = 58
     let w = if area.w > max_w + 6 { max_w } else if area.w > 12 { area.w - 6 } else { area.w }
@@ -576,16 +610,16 @@ pub fn draw_prompt_modal(
     let y = area.y + (area.h - h) / 2
     let box_r = Rect { x, y, w, h }
 
-    let bg = color_modal_bg()
-    let title_st = terminal.style_full(color_modal_fg(), bg, terminal.ATTR_BOLD)
-    let faint_st = terminal.style_fg_bg(color_modal_faint(), bg)
-    let muted_st = terminal.style_fg_bg(color_modal_muted(), bg)
-    let input_st = terminal.style_fg_bg(color_modal_fg(), color_modal_input_bg())
-    let bar_st = terminal.style_full(color_border_active(), color_modal_input_bg(), terminal.ATTR_BOLD)
-    let foot_st = terminal.style_fg_bg(color_modal_faint(), color_modal_foot_bg())
-    let foot_key_st = terminal.style_fg_bg(color_modal_muted(), color_modal_foot_bg())
+    let bg = theme.modal_bg
+    let title_st = terminal.style_full(theme.modal_fg, bg, terminal.ATTR_BOLD)
+    let faint_st = terminal.style_fg_bg(theme.modal_faint, bg)
+    let muted_st = terminal.style_fg_bg(theme.modal_muted, bg)
+    let input_st = terminal.style_fg_bg(theme.modal_fg, theme.modal_input_bg)
+    let bar_st = terminal.style_full(theme.border_active, theme.modal_input_bg, terminal.ATTR_BOLD)
+    let foot_st = terminal.style_fg_bg(theme.modal_faint, theme.modal_foot_bg)
+    let foot_key_st = terminal.style_fg_bg(theme.modal_muted, theme.modal_foot_bg)
 
-    draw_elevated_card(mut g, box_r, bg)
+    draw_elevated_card(mut g, box_r, theme)
     if w < 14 || h < 6 {
         return (x + 2, y + 2)
     }

@@ -29,10 +29,13 @@ Zero-Leader Controls:
   Alt+PgUp / PgDn        Scroll pane history
   Mouse click / drag     Focus pane / resize divider / scrollback
 
-Lua Config (~/.config/bspmux/init.lua):
-  bind("alt+g", "lazygit", { mode = "popup" })
-  bind("alt+n", "nvim")
-  set_shell("/usr/bin/fish")
+Lua Config & Plugins (~/.config/bspmux/init.lua & plugins/*.lua):
+  bspmux.theme({ accent = "#50dc78", bar_bg = "transparent" })
+  bspmux.options({ split_step = 50, status_clock = true })
+  bspmux.bind("alt+g", "lazygit", { mode = "popup" })
+  bspmux.command("Run Tests", function(ctx) bspmux.send_keys("blood test\\n") end)
+  bspmux.on("pane_split", function(ctx) bspmux.toast("panes: " .. ctx.pane_count) end)
+  bspmux.status(function(ctx) return { text = "P:" .. ctx.pane_count } end)
 """
     let _ = try std.sys.Stdio.write_out(msg)
 }
@@ -95,7 +98,9 @@ priv fn run_main() -> u8 needs {
     }
 
     let cfg_path = config_path()
-    let cfg = load_config_from(cfg_path)
+    let loaded_cfg = load_config_and_plugins(cfg_path)
+    let cfg = loaded_cfg.0
+    let lua_rt = loaded_cfg.1
     let home = std.sys.Env.var("HOME") ?? "."
     let ddir = data_dir()
     let sh = default_shell(cfg)
@@ -153,6 +158,8 @@ priv fn run_main() -> u8 needs {
         overlay: Overlay.None,
         dragging_divider: .None,
         config: move cfg,
+        lua_rt: move lua_rt,
+        plugin_status: [],
         data_dir: ddir,
         config_path: cfg_path,
         home,
@@ -183,6 +190,8 @@ priv fn run_main() -> u8 needs {
         .Ok(idx) => {
             app.active_session_idx = idx
             app.sync_active_layout_sizes()
+            app.refresh_plugin_status()
+            app.emit_lua_event(mut poller, "startup", now_ns)
             // Delay first autosave briefly so revived shell children finish exec() before /proc snapshot.
             app.save_due_ns = now_ns + 1_000_000_000
         }
@@ -355,6 +364,7 @@ priv fn run_main() -> u8 needs {
                     }
                 }
             }
+            app.refresh_plugin_status()
         }
         if tick_ns >= app.last_clock_ns + 1_000_000_000 {
             app.last_clock_ns = tick_ns
