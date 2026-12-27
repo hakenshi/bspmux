@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-1e222d?style=flat-square)](#install)
 [![License: MIT](https://img.shields.io/badge/license-MIT-828ca2?style=flat-square)](LICENSE)
 
-[Why bspmux](#why-bspmux) · [Benchmarks](#benchmarks) · [Keybindings](#keybindings) · [Workspaces & Sessions](#workspaces--sessions) · [Lua Binds](#hyprland-style-lua-binds) · [Install](#install) · [Architecture](#architecture)
+[Why bspmux](#why-bspmux) · [bspmux vs tmux](#bspmux-vs-tmux) · [Keybindings](#keybindings) · [Workspaces & Sessions](#workspaces--sessions) · [Lua Binds](#hyprland-style-lua-binds) · [Install](#install) · [Architecture](#architecture)
 
 <br>
 
@@ -48,20 +48,40 @@
 
 ---
 
-## Benchmarks
+## `bspmux` vs `tmux`
+
+Why carry 30 years of legacy baggage, a plugin manager (`tpm`), and a 250-line `.tmux.conf` just to get a modern workflow?
+
+### Native Features (No Plugins, No 200-Line Config)
+
+| Capability | `bspmux` (out of the box) | `tmux` (default install) |
+|---|---|---|
+| **Keybinds** | **Zero leader key** (`Alt+h/j/k/l`, `Alt+Enter`, `Alt+1..9`) | `Ctrl-b` finger gymnastics (`Ctrl-b %`, `Ctrl-b "`, `Ctrl-b :`) |
+| **Auto-Tiling** | **True BSP dwindle** (`V → H → V → H` spiral) | Manual `%` / `"` splits + praying `select-layout` doesn't wreck it |
+| **Session Auto-Save &amp; `/proc` Revive** | **Built-in** (event-driven atomic JSON + `/proc` cwd &amp; app revive) | Install `tpm` + `tmux-resurrect` + `tmux-continuum` and hope cron ran |
+| **Command Palette &amp; Session Switcher** | **Built-in fuzzy modal** (`Alt+Space`, `Alt+s`) | `Ctrl-b :rename-session` or bolt on `fzf` + `tmux-sessionx` |
+| **Workspace Root Directory** | **Built-in (`Alt+d`)** + live `/proc` cwd inheritance | Every new split opens in launch dir unless you rebind `%` with `-c "#{pane_current_path}"` |
+| **Scratchpad Popups &amp; App Binds** | **1 line of Lua** (`bind("alt+g", "lazygit", { mode = "popup" })`) | Hand-written `display-popup -E -w 80% -h 80%` shell glue |
+| **Neovim 0.13 Ready** | **Zero config** (0ms `Esc`, Mode `2048` in-band resize, Kitty keys, OSC 52, truecolor) | `set -sg escape-time 0`, `terminal-overrides`, `extended-keys`, `allow-passthrough`, `focus-events on`… |
+| **Mouse Border Dragging** | **Built-in** | `set -g mouse on` (off by default) |
+| **Config Language** | **Embedded Lua VM** (`pkg/lua`, optional) | Bespoke 1990s DSL with `#{?client_prefix,#[bg=colour2],}` string soup |
+| **Runtime Dependencies (`ldd`)** | **1** (`libc.so.6` only) | **9** (`libevent`, `libncursesw`, `libutempter`, …) |
+| **Lines of Code** | **~5k lines of Blood** | **~80k+ lines of C** |
+
+### Benchmarks *(Actually Measured, Not Just "Trust Me Bro")*
 
 Measured on **AMD Ryzen 7 5700X · Arch Linux x86-64 · `tmux 3.8a` (`-f /dev/null`) · `bspmux 0.1.0` (`Blood 0.0.25`)** inside isolated `120×35` PTYs (medians across repeated runs):
 
-| Metric | `bspmux` | `tmux 3.8a` | Delta |
+| Metric | `bspmux` | `tmux 3.8a` | Winner |
 |---|---:|---:|---:|
-| **Cold startup to first frame** | **1.7 ms** | 9.9 ms | **5.8× faster** |
-| **Resident memory (1 pane, idle `/bin/sh`)** | **4.68 MB** | 13.79 MB *(client + server)* | **2.9× less RAM** |
-| **50,000-line VT throughput (`seq 1 50000`)** | **16.6 ms** | 19.7 ms | **1.2× faster** |
-| **Neovim 0.13 resize redraw (`SIGWINCH` / Mode 2048)** | **0.3 ms** | 0.5 ms | **1.7× faster** |
-| **Runtime shared libraries (`ldd`)** | **1** (`libc.so.6`) | 9 (`libevent`, `ncursesw`, …) | **9× fewer** |
-| **Auto-save, `/proc` revive, fuzzy palette, Lua binds** | **Built-in (0 plugins)** | External plugins (`tpm`, `resurrect`, …) | — |
+| **Cold startup to first frame** | **1.7 ms** | 9.9 ms | **`bspmux` (5.8× faster)** |
+| **Resident memory (1 pane, idle `/bin/sh`)** | **4.68 MB** | 13.79 MB *(client + server)* | **`bspmux` (2.9× less RAM)** |
+| **50,000-line VT throughput (`seq 1 50000`)** | **16.6 ms** | 19.7 ms | **`bspmux` (1.2× faster)** |
+| **Neovim 0.13 resize redraw (`SIGWINCH` / Mode 2048)** | **0.3 ms** | 0.5 ms | **`bspmux` (1.7× faster)** |
+| **Shared libraries (`ldd`)** | **1** (`libc.so.6`) | 9 | **`bspmux` (9× leaner)** |
+| **Plugins needed for persistence + fuzzy UI** | **0** | 3–5 (`tpm` + friends) | **`bspmux`** |
 
-<sub>Note: `bspmux` pre-allocates generous scrollback pages per pane in `pkg/vt`, so at 4 split panes RSS sits around 16.8 MB vs tmux's 14.2 MB combined.</sub>
+<sub>Full transparency: `bspmux` pre-allocates generous scrollback pages per pane in `pkg/vt`, so at 4 split panes RSS sits around 16.8 MB vs tmux's 14.2 MB combined.</sub>
 
 ---
 
