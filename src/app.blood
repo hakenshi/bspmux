@@ -985,7 +985,7 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
         category: "System",
         title: "Quit bspmux",
         detail: "save all sessions & exit",
-        shortcut: "",
+        shortcut: "Alt+m",
         action: .Quit,
     })
     items
@@ -1347,6 +1347,12 @@ pub fn App.handle_key_event(
         // Alt+q -> Close focused pane (or popup)
         if lc == 'q' && !has_shift {
             app.close_focused_pane(mut poller)
+            return
+        }
+        // Alt+m -> Save all sessions & quit bspmux cleanly
+        if lc == 'm' && !has_shift {
+            app.save_now()
+            app.running = false
             return
         }
     }

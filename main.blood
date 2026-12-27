@@ -15,6 +15,7 @@ Usage:
 Zero-Leader Controls:
   Alt+Enter              Auto-split focused pane (longest visual axis)
   Alt+q                  Close focused pane (or popup)
+  Alt+m                  Save all sessions & quit bspmux
   Alt+h / j / k / l      Move focus left / down / up / right
   Alt+Shift+h/j/k/l      Swap focused pane with neighbor
   Alt+Ctrl+h/j/k/l       Resize split ratio

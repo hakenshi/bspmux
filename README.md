@@ -56,6 +56,7 @@ No prefixes, no modal command line, no keybind config boilerplate:
 |---|---|
 | `Alt + Enter` | Auto-split focused pane along longest visual axis |
 | `Alt + q` | Close focused pane (or popup); removes empty workspace, exits on last pane |
+| `Alt + m` | Save all sessions &amp; quit `bspmux` cleanly |
 | `Alt + h / j / k / l` | Move focus left / down / up / right |
 | `Alt + Shift + h / j / k / l` | Swap focused pane with neighbor |
 | `Alt + Ctrl + h / j / k / l` | Resize nearest split ratio |
