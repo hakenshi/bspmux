@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-1e222d?style=flat-square)](#install)
 [![License: MIT](https://img.shields.io/badge/license-MIT-828ca2?style=flat-square)](LICENSE)
 
-[Why bspmux](#why-bspmux) · [bspmux vs tmux](#bspmux-vs-tmux) · [Keybindings](#keybindings) · [Workspaces & Sessions](#workspaces--sessions) · [Lua Binds](#lua-binds) · [Install](#install) · [Architecture](#architecture)
+[Features](#features) · [bspmux vs tmux](#bspmux-vs-tmux) · [Keybindings](#keybindings) · [Workspaces & Sessions](#workspaces--sessions) · [Lua Binds](#lua-binds) · [Install](#install)
 
 <br>
 
@@ -25,63 +25,55 @@
 
 `tmux` accumulated three decades of complexity — a built-in text editor (copy mode), a bespoke scripting/format language, plugin managers (`tpm`, `tmux-resurrect`, `tmux-continuum`), and awkward `Ctrl-b` prefix chords (`Ctrl-b :rename-session`) that break flow.
 
-**`bspmux`** throws all of that away and behaves like a **binary space partitioning tiling window manager inside your terminal**:
-
-- **Zero Leader Key.** Every navigation, split, resize, and workspace action is a direct `Alt` chord or mouse gesture.
-- **Auto-Tiling BSP Tree.** Press `Alt+Enter` and the focused pane splits automatically along its longest visual axis (accounting for ~2:1 terminal cell aspect ratio).
-- **100% Focused on Workspace & Session UX.**
-  - **Fuzzy Command Palette (`Alt+Space`):** search sessions, workspaces, pane actions, and custom Lua binds — no `:command-prompt` ever.
-  - **Instant Session Switcher (`Alt+s`):** sessions default to `0..n` (renameable anytime), stay live in memory while `bspmux` runs, and restore automatically when you launch `bspmux` from anywhere.
-  - **Workspace Root (`Alt+d`):** pin a root directory per workspace so new panes open where you actually work — or leave it unset to inherit the focused pane's live `/proc/<PID>/cwd`.
-- **Native Event-Driven Atomic Persistence.** Every layout change writes atomically to `~/.local/share/bspmux/sessions/` (debounced 150 ms on resize), inspecting `/proc/<PID>/cwd` and `/proc/<PID>/cmdline` on Linux. No plugins required.
-- **Neovim as a First-Class Citizen.** Full 24-bit truecolor, Kitty keyboard protocol, DEC Mode `2048` in-band resize (~1–6 ms redraws in Neovim 0.13), SGR mouse passthrough, bracketed paste, cursor shape sync (`DECSCUSR`), and OSC 52 clipboard passthrough.
-- **Lua Command Binds.** Optional `~/.config/bspmux/init.lua` powered by Blood's embedded `pkg/lua` VM to launch tools in splits or centered floating scratchpad popups (`lazygit`, `btop`, `nvim`).
-- **Lean Single Binary.** Compiles to a **2.6 MB** native executable with compile-time linear PTY ownership (zero leaked descriptors/child processes).
+**`bspmux`** cuts all of that out and behaves like a **binary space partitioning tiling window manager inside your terminal** — compiled to a **2.6 MB** native binary linking only `libc.so.6`, with compile-time linear PTY ownership (zero leaked descriptors or child processes).
 
 ---
 
-## Screenshots
+## Features
 
-| BSP Auto-Tiling &amp; Status Bar | Fuzzy Command Palette (`Alt+Space`) |
-|---|---|
-| ![bspmux 3-pane BSP tiling](docs/screenshot-tiling.png) | ![bspmux Command Palette](docs/screenshot-palette.png) |
+### 1. Alternating BSP Auto-Tiling &amp; Spartan Status Bar
+
+Press `Alt+Enter` and `bspmux` automatically slices your terminal in a clean alternating binary spiral (**Vertical → Horizontal → Vertical → Horizontal**). Thin 1-character Unicode dividers (`│`, `─`, `├`, `┤`, `┬`, `┴`, `┼`) highlight in emerald green strictly along the borders touching the focused pane, paired with a transparent 1-line bottom status bar.
+
+![BSP Auto-Tiling and Status Bar](docs/screenshot-tiling.png)
+
+---
+
+### 2. Fuzzy Command Palette &amp; Instant Session Switcher
+
+Zero `:rename-session` command prompts. Press `Alt+Space` to open a centered borderless fuzzy Command Palette grouped by **Sessions**, **Workspaces**, **Pane**, **Binds**, and **System** — or press `Alt+s` to jump straight to the Session Switcher (`Ctrl+n` new, `Ctrl+r` rename, `Ctrl+d` delete). Open sessions stay live in memory for instant switching.
+
+![Fuzzy Command Palette](docs/screenshot-palette.png)
+
+---
+
+### 3. Workspace Root &amp; Native `/proc` Session Revive
+
+Tired of every new split opening in the directory where your multiplexer was originally launched? Press `Alt+d` to pin a **Workspace Root** per workspace (or leave it unset to inherit the focused pane's live `/proc/<PID>/cwd`). Every layout mutation writes atomically to `~/.local/share/bspmux/sessions/` — relaunch `bspmux` from anywhere and your workspaces, splits, working directories, and running foreground apps revive automatically.
+
+![Workspace Root Prompt](docs/screenshot-root.png)
+
+---
+
+### 4. Embedded Lua Scratchpad Popups &amp; Command Binds
+
+Works with zero configuration out of the box. Drop a 3-line `~/.config/bspmux/init.lua` (evaluated by Blood's built-in `pkg/lua` VM) to bind tools directly to splits or centered floating scratchpad popups that auto-close when the program exits.
+
+![Lua Floating Scratchpad Popup](docs/screenshot-popup.png)
 
 ---
 
 ## `bspmux` vs `tmux`
 
-Why carry 30 years of legacy baggage, a plugin manager (`tpm`), and a 250-line `.tmux.conf` just to get a modern workflow?
+### Native Features — Zero Plugins
 
-### Native Features (No Plugins, No 200-Line Config)
-
-| Capability | `bspmux` (out of the box) | `tmux` (default install) |
-|---|---|---|
-| **Keybinds** | **Zero leader key** (`Alt+h/j/k/l`, `Alt+Enter`, `Alt+1..9`) | `Ctrl-b` finger gymnastics (`Ctrl-b %`, `Ctrl-b "`, `Ctrl-b :`) |
-| **Auto-Tiling** | **True BSP binary splits** (`V → H → V → H` spiral) | Manual `%` / `"` splits + praying `select-layout` doesn't wreck it |
-| **Session Auto-Save &amp; `/proc` Revive** | **Built-in** (event-driven atomic JSON + `/proc` cwd &amp; app revive) | Install `tpm` + `tmux-resurrect` + `tmux-continuum` and hope cron ran |
-| **Command Palette &amp; Session Switcher** | **Built-in fuzzy modal** (`Alt+Space`, `Alt+s`) | `Ctrl-b :rename-session` or bolt on `fzf` + `tmux-sessionx` |
-| **Workspace Root Directory** | **Built-in (`Alt+d`)** + live `/proc` cwd inheritance | Every new split opens in launch dir unless you rebind `%` with `-c "#{pane_current_path}"` |
-| **Scratchpad Popups &amp; App Binds** | **1 line of Lua** (`bind("alt+g", "lazygit", { mode = "popup" })`) | Hand-written `display-popup -E -w 80% -h 80%` shell glue |
-| **Neovim 0.13 Ready** | **Zero config** (0ms `Esc`, Mode `2048` in-band resize, Kitty keys, OSC 52, truecolor) | `set -sg escape-time 0`, `terminal-overrides`, `extended-keys`, `allow-passthrough`, `focus-events on`… |
-| **Mouse Border Dragging** | **Built-in** | `set -g mouse on` (off by default) |
-| **Config Language** | **Embedded Lua VM** (`pkg/lua`, optional) | Bespoke 1990s DSL with `#{?client_prefix,#[bg=colour2],}` string soup |
-| **Runtime Dependencies (`ldd`)** | **1** (`libc.so.6` only) | **9** (`libevent`, `libncursesw`, `libutempter`, …) |
-| **Lines of Code** | **~5k lines of Blood** | **~80k+ lines of C** |
+![bspmux vs tmux native feature comparison rendered with Bloodshot](docs/vs-tmux.png)
 
 ### Trust me bro benchmarks
 
-Measured on **AMD Ryzen 7 5700X · Arch Linux x86-64 · `tmux 3.8a` (`-f /dev/null`) · `bspmux 0.1.0` (`Blood 0.0.25`)** inside isolated `120×35` PTYs (medians across repeated runs):
+![bspmux vs tmux live terminal benchmark race rendered with Bloodshot](docs/benchmarks.gif)
 
-| Metric | `bspmux` | `tmux 3.8a` | Winner |
-|---|---:|---:|---:|
-| **Cold startup to first frame** | **1.7 ms** | 9.9 ms | **`bspmux` (5.8× faster)** |
-| **Resident memory (1 pane, idle `/bin/sh`)** | **4.68 MB** | 13.79 MB *(client + server)* | **`bspmux` (2.9× less RAM)** |
-| **50,000-line VT throughput (`seq 1 50000`)** | **16.6 ms** | 19.7 ms | **`bspmux` (1.2× faster)** |
-| **Neovim 0.13 resize redraw (`SIGWINCH` / Mode 2048)** | **0.3 ms** | 0.5 ms | **`bspmux` (1.7× faster)** |
-| **Shared libraries (`ldd`)** | **1** (`libc.so.6`) | 9 | **`bspmux` (9× leaner)** |
-| **Plugins needed for persistence + fuzzy UI** | **0** | 3–5 (`tpm` + friends) | **`bspmux`** |
-
-<sub>Full transparency: `bspmux` pre-allocates generous scrollback pages per pane in `pkg/vt`, so at 4 split panes RSS sits around 16.8 MB vs tmux's 14.2 MB combined.</sub>
+<sub>Visuals rendered with <a href="https://github.com/anomalyco/bloodshot">Bloodshot</a>. Measured on AMD Ryzen 7 5700X · Arch Linux x86-64 · <code>tmux 3.8a</code> (<code>-f /dev/null</code>) · <code>bspmux 0.1.0</code> (<code>Blood 0.0.25</code>) inside isolated <code>120×35</code> PTYs (medians across repeated runs). Full transparency: <code>bspmux</code> pre-allocates scrollback pages per pane in <code>pkg/vt</code>, so at 4 split panes RSS sits around 16.8 MB vs tmux's 14.2 MB combined.</sub>
 
 ---
 
@@ -91,7 +83,7 @@ No prefixes, no modal command line, no keybind config boilerplate:
 
 | Key / Action | Effect |
 |---|---|
-| `Alt + Enter` | Auto-split focused pane along longest visual axis |
+| `Alt + Enter` | Auto-split focused pane (`V → H → V → H` binary spiral) |
 | `Alt + q` | Close focused pane (or popup); removes empty workspace, exits on last pane |
 | `Alt + m` | Save all sessions &amp; quit `bspmux` cleanly |
 | `Alt + h / j / k / l` | Move focus left / down / up / right |
@@ -111,7 +103,7 @@ No prefixes, no modal command line, no keybind config boilerplate:
 
 ---
 
-## Workspaces & Sessions
+## Workspaces &amp; Sessions
 
 ```sh
 bspmux              # Resume last active session right in the directories you left off
@@ -122,7 +114,7 @@ bspmux list         # List saved sessions (* marks active)
 - **Auto-numbered sessions (`0`, `1`, `2`, ...):** rename any session cleanly from `Alt+s` (`Ctrl+r`) or `Alt+Space`.
 - **Workspace root resolution:** when spawning a new pane (`Alt+Enter` or a Lua bind), `bspmux` resolves the directory in order:
   1. Explicit `cwd` option on a Lua bind (if set)
-  2. Current **workspace root** (`Alt+d`, displayed as `[~/projects/bspmux]` in the bar)
+  2. Current **workspace root** (`Alt+d`, displayed in the status bar)
   3. Focused pane's live `/proc/<PID>/cwd` — never stuck in the folder where `bspmux` was originally launched.
 - **State files:** stored atomically under `~/.local/share/bspmux/` (`state.json` and `sessions/<name>.json`).
 
@@ -161,7 +153,7 @@ curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
-### Build & Install
+### Build &amp; Install
 
 ```sh
 git clone https://github.com/hakenshi/bspmux
@@ -192,8 +184,12 @@ bspmux/
 │   └── *_tests.blood      # Unit tests for BSP, /proc, MemFs persistence, Lua & renderer
 └── docs/
     ├── demo.gif               # Real live PTY recording of bspmux
-    ├── screenshot-tiling.png  # Real capture: 3-pane BSP layout & status bar
-    └── screenshot-palette.png # Real capture: fuzzy Command Palette (`Alt+Space`)
+    ├── screenshot-tiling.png  # Real capture: BSP layout & status bar
+    ├── screenshot-palette.png # Real capture: fuzzy Command Palette (`Alt+Space`)
+    ├── screenshot-root.png    # Real capture: workspace root prompt (`Alt+d`)
+    ├── screenshot-popup.png   # Real capture: Lua floating scratchpad popup
+    ├── vs-tmux.png            # Native feature comparison rendered with Bloodshot
+    └── benchmarks.gif         # Side-by-side benchmark race rendered with Bloodshot
 ```
 
 ---
