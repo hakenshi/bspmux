@@ -43,29 +43,50 @@ bspmux.layout("monocle-lua", function(panes, area)
   return { { id = panes[1].id, x = area.x, y = area.y, w = area.w, h = area.h } }
 end)
 
--- 3. Fibonacci / Dwindle Spiral (alternating V -> H -> V -> H splits)
+-- 3. True Golden-Ratio Fibonacci Spiral (clockwise: Left -> Top -> Right -> Bottom -> Core)
+--    ┌───────────────────┬───────────────┐
+--    │                   │       2       │
+--    │         1         ├─────┬─────────┤
+--    │      (61.8%)      │  5  │    3    │
+--    │                   ├─────┤         │
+--    │                   │  4  │         │
+--    └───────────────────┴─────┴─────────┘
 bspmux.layout("fibonacci-lua", function(panes, area, opts)
   local n = #panes
   local rects = {}
   local x, y, w, h = area.x, area.y, area.w, area.h
+  local PHI = 618 -- 1 / phi ~= 0.618
   for i = 1, n do
     if i == n then
       rects[#rects + 1] = { id = panes[i].id, x = x, y = y, w = w, h = h }
       break
     end
-    local ratio = (i == 1) and opts.master_ratio or 500
-    if i % 2 == 1 then
-      local lw = math.floor((w - 1) * ratio / 1000)
-      if lw < 1 then lw = 1 end
+    local ratio = (i == 1) and opts.master_ratio or PHI
+    local side = (i - 1) % 4
+    if side == 0 then
+      -- Left slice
+      local lw = math.max(1, math.floor((w - 1) * ratio / 1000))
       rects[#rects + 1] = { id = panes[i].id, x = x, y = y, w = lw, h = h }
       x = x + lw + 1
       w = w - lw - 1
-    else
-      local th = math.floor((h - 1) * ratio / 1000)
-      if th < 1 then th = 1 end
+    elseif side == 1 then
+      -- Top slice
+      local th = math.max(1, math.floor((h - 1) * ratio / 1000))
       rects[#rects + 1] = { id = panes[i].id, x = x, y = y, w = w, h = th }
       y = y + th + 1
       h = h - th - 1
+    elseif side == 2 then
+      -- Right slice (curls inward to the left)
+      local rw = math.max(1, math.floor((w - 1) * ratio / 1000))
+      local lw = math.max(1, w - rw - 1)
+      rects[#rects + 1] = { id = panes[i].id, x = x + lw + 1, y = y, w = w - lw - 1, h = h }
+      w = lw
+    else
+      -- Bottom slice (curls inward upward)
+      local bh = math.max(1, math.floor((h - 1) * ratio / 1000))
+      local th = math.max(1, h - bh - 1)
+      rects[#rects + 1] = { id = panes[i].id, x = x, y = y + th + 1, w = w, h = h - th - 1 }
+      h = th
     end
   end
   return rects

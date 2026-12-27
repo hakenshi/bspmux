@@ -132,12 +132,23 @@ test "built-in master, monocle, and fibonacci layouts compute valid geometry" {
     assert mono.rect_of(2) == .Some(area)
     assert mono.dividers.len() == 0
 
-    // Fibonacci spiral
-    let fib = layout_fibonacci([1, 2, 3, 4], area, 500)
-    assert fib.leaves.len() == 4
-    assert fib.rect_of(1) == .Some(Rect { x: 0, y: 0, w: 50, h: 41 })
-    assert fib.rect_of(2) == .Some(Rect { x: 51, y: 0, w: 50, h: 20 })
-    assert fib.rect_of(3) == .Some(Rect { x: 51, y: 21, w: 24, h: 20 })
-    assert fib.rect_of(4) == .Some(Rect { x: 76, y: 21, w: 25, h: 20 })
-    assert fib.dividers.len() == 3
+    // True clockwise golden-ratio Fibonacci spiral (Left -> Top -> Right -> Bottom -> Core)
+    let fib = layout_fibonacci([1, 2, 3, 4, 5], area, GOLDEN_RATIO)
+    assert fib.leaves.len() == 5
+    let .Some(f1) = fib.rect_of(1) else { assert false }
+    let .Some(f2) = fib.rect_of(2) else { assert false }
+    let .Some(f3) = fib.rect_of(3) else { assert false }
+    let .Some(f4) = fib.rect_of(4) else { assert false }
+    let .Some(f5) = fib.rect_of(5) else { assert false }
+    // Pane 1 on left (~61.8% width), Pane 2 on top-right, Pane 3 on bottom-right,
+    // Pane 4 on bottom-middle, Pane 5 curled inside the spiral core!
+    assert f1.x == 0 && f1.w == 61 && f1.h == 41
+    assert f2.x == 62 && f2.y == 0 && f2.w == 39
+    assert f3.x > f5.x && f3.y == f2.y + f2.h + 1
+    assert f4.x == f5.x && f4.y > f5.y
+    assert fib.neighbor_of(5, .Left) == .Some(1)
+    assert fib.neighbor_of(5, .Up) == .Some(2)
+    assert fib.neighbor_of(5, .Right) == .Some(3)
+    assert fib.neighbor_of(5, .Down) == .Some(4)
+    assert fib.dividers.len() == 4
 }

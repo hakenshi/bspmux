@@ -38,7 +38,7 @@ Press `Alt+Enter` to split automatically and `Alt+w` (or `Alt+Space` → **Layou
 - **`bsp`** — alternating binary spiral (`Vertical → Horizontal → Vertical → Horizontal`) with per-split ratios
 - **`master`** — dwm-style Master + Stack with adjustable master ratio (`Alt+Ctrl+h/l` or mouse divider drag)
 - **`monocle`** — focused pane fills 100% of the screen (`Alt+h/j/k/l` cycles panes, status bar shows `monocle 2/3`)
-- **`fibonacci`** — golden dwindle spiral across all panes
+- **`fibonacci`** — true clockwise golden-ratio spiral (`Left → Top → Right → Bottom`, curling inward by `1/φ ≈ 0.618`)
 - **Custom Lua layouts** — write any tiling algorithm in ~15 lines of Lua via `bspmux.layout(name, fn)` (connected `│ ─ ├ ┤ ┬ ┴ ┼` dividers and emerald focus highlights are inferred automatically!)
 
 ![BSP Auto-Tiling and Status Bar](docs/screenshot-tiling.png)
@@ -129,76 +129,41 @@ bspmux list         # List saved sessions (* marks active)
 
 ## Lua Config &amp; Plugin API
 
-Works with **zero configuration** out of the box — and when you want full extensibility, `bspmux` ships an embedded Lua VM (`pkg/lua`, zero external shared libraries) with **automatic plugin discovery**:
+Works with **zero configuration** out of the box — and when you want full extensibility, `bspmux` embeds a Lua 5.1 VM (`pkg/lua`, zero external shared libraries) with automatic discovery and live hot-reload (`Alt+Space` → `Reload init.lua & plugins`):
 
-- `~/.config/bspmux/init.lua` — your personal config
+- `~/.config/bspmux/init.lua` — themes, options &amp; keybinds
 - `~/.config/bspmux/plugins/*.lua` — auto-loaded in sorted order, **no plugin manager required**
-- **Hot reload live:** `Alt+Space` → `Reload init.lua & plugins` (or call `bspmux.reload()`)
 
-### Example `~/.config/bspmux/init.lua`
+> **Full reference &amp; examples:** read [**`docs/lua-api.md`**](docs/lua-api.md) for every theme key, option, event hook, context field, and imperative action.
+
+### Quick `~/.config/bspmux/init.lua`
 
 ```lua
--- Customize colors ("#RRGGBB" or "transparent")
-bspmux.theme({
-  accent     = "#50dc78", -- active divider, active workspace number & palette highlight
-  bar_bg     = "transparent",
-  session_bg = "#223e2e",
-  session_fg = "#70ee94",
-  root_fg    = "#74c2d6",
-})
+bspmux.theme({ accent = "#50dc78", bar_bg = "transparent" })
+bspmux.options({ shell = "/usr/bin/fish", layout = "bsp", master_ratio = 550 })
 
--- Tune behavior & UI options
-bspmux.options({
-  shell        = "/usr/bin/fish",
-  layout       = "bsp",  -- default workspace layout ("bsp", "master", "monocle", "fibonacci", or custom Lua layout)
-  master_ratio = 550,    -- initial master width (out of 1000) for master / fibonacci / custom layouts
-  split_step   = 60,     -- resize step (out of 1000)
-  status_bar   = true,
-  status_clock = true,
-  status_host  = true,
-  auto_revive  = true,   -- restore running foreground commands on startup
-  popup_width  = 82,     -- floating popup % of terminal width
-  popup_height = 80,     -- floating popup % of terminal height
-})
-
--- Floating scratchpad popups & command binds (top-level `bind` / `set_shell` aliases also work)
+-- Floating scratchpad popups & command splits
 bspmux.bind("alt+g", "lazygit", { mode = "popup", label = "Lazygit" })
 bspmux.bind("alt+b", "btop",    { mode = "popup", label = "System Monitor" })
 bspmux.bind("alt+n", "nvim")
-bspmux.bind("alt+t", { "fish", "-i" }, { stay = true })
 ```
 
-### Example Plugin (`~/.config/bspmux/plugins/dev.lua`)
+### Example Plugin: Custom Tiling Layouts ([`examples/plugins/layouts.lua`](examples/plugins/layouts.lua))
 
-```lua
--- Dynamic status bar widget (runs with live `ctx`, returns string or { text, color })
-bspmux.status(function(ctx)
-  return { text = ctx.pane_count .. " panes", color = "#74c2d6" }
-end)
+Drop [`examples/plugins/layouts.lua`](examples/plugins/layouts.lua) into `~/.config/bspmux/plugins/` to register **`dwm`**, **`monocle-lua`**, golden-ratio **`fibonacci-lua`**, and 3-column **`centered`** layouts directly in Lua — connected Unicode dividers (`│ ─ ├ ┤ ┬ ┴ ┼`) and focus highlights are inferred automatically:
 
--- Register custom Command Palette entries (Alt+Space)
-bspmux.command("Run Tests in Split", function(ctx)
-  bspmux.split("blood test", { stay = true })
-  bspmux.toast("Running tests in " .. ctx.cwd)
-end, { category = "Dev", detail = "auto-split", shortcut = "Alt+T" })
-
--- Lua callback keybinds (script any sequence of multiplexer actions)
-bspmux.bind("alt+x", function(ctx)
-  bspmux.send_keys("clear && git status\r")
-end, { label = "Quick Git Status" })
-
--- Lifecycle hooks
-bspmux.on("pane_split", function(ctx)
-  bspmux.toast("Split #" .. ctx.pane_count .. " on ws " .. ctx.workspace)
-end)
+```text
+  dwm (master + stack)        fibonacci (golden 0.618)         monocle
+┌──────────────┬────────┐   ┌──────────────┬───────────┐   ┌───────────────────────┐
+│              │   2    │   │              │     2     │   │                       │
+│      1       ├────────┤   │      1       ├────┬──────┤   │    focused pane       │
+│   (master)   │   3    │   │   (61.8%)    │ 5  │  3   │   │     (100% area)       │
+│              │        │   │              ├───┬┘      │   │                       │
+└──────────────┴────────┘   └──────────────┴─4─┴───────┘   └───────────────────────┘
 ```
 
-### Custom Tiling Layouts in Lua (`examples/plugins/layouts.lua`)
-
-Copy [`examples/plugins/layouts.lua`](examples/plugins/layouts.lua) into `~/.config/bspmux/plugins/` for ready-to-use `dwm`, `monocle-lua`, `fibonacci-lua`, and 3-column `centered` layouts — or define your own:
-
 ```lua
--- dwm-style Master + Stack in ~18 lines of Lua (dividers & T-junctions are inferred automatically!)
+-- dwm-style Master + Stack in Lua (selectable via Alt+w and Alt+Space)
 bspmux.layout("dwm", function(panes, area, opts)
   local n = #panes
   if n == 1 then
@@ -217,21 +182,20 @@ bspmux.layout("dwm", function(panes, area, opts)
   end
   return rects
 end)
+
+-- Reactive status widget, custom Command Palette action & lifecycle hook
+bspmux.status(function(ctx)
+  return { text = ctx.pane_count .. " panes", color = "#74c2d6" }
+end)
+bspmux.command("Run Tests", function(ctx)
+  bspmux.split("blood test", { stay = true })
+end, { category = "Dev" })
+bspmux.on("layout_change", function(ctx)
+  bspmux.toast("layout -> " .. ctx.layout)
+end)
 ```
 
-### API Reference
-
-| API | Description |
-|---|---|
-| `bspmux.theme(tbl)` | Override palette (`accent`/`border_active`, `border_dim`, `bar_bg`, `bar_fg`, `bar_dim`, `bar_active_fg`, `session_bg`, `session_fg`, `root_fg`, `warn_fg`, `modal_bg`, `modal_foot_bg`, `modal_input_bg`, `modal_sel_bg`, `modal_fg`, `modal_muted`, `modal_faint`) |
-| `bspmux.options(tbl)` | Configure `shell`, `layout`/`default_layout`, `master_ratio`, `split_step`, `save_debounce_ms`, `status_bar`, `status_clock`, `status_host`, `auto_revive`, `popup_width`, `popup_height` |
-| `bspmux.layout(name, fn)` | Register (or override) an auto-tiling layout `fn(panes, area, opts) -> { { id, x, y, w, h }, ... }`; appears in `Alt+w` and `Alt+Space` with automatic Unicode dividers |
-| `bspmux.bind(combo, cmd_or_fn, opts?)` | Bind a key combo (`"alt+g"`, `"alt+shift+t"`, ...) to a command string/argv or Lua callback `function(ctx)` (`opts`: `mode = "split"\|"popup"`, `stay`, `cwd`, `label`) |
-| `bspmux.command(title, cmd_or_fn, opts?)` | Add a fuzzy-searchable entry to the Command Palette (`opts`: `category`, `detail`, `shortcut`, `mode`, `stay`, `cwd`) |
-| `bspmux.status(fn_or_str)` | Append a reactive status bar segment returning `"text"` or `{ text = "...", color = "#RRGGBB" }` |
-| `bspmux.on(event, fn)` | Hook lifecycle events: `startup`, `pane_split`, `pane_close`, `workspace_switch`, `workspace_root_change`, `layout_change`, `session_switch`, `config_reload` |
-| Imperative actions | Inside any callback or hook: `bspmux.toast(msg)`, `split(cmd, opts?)`, `popup(cmd, opts?)`, `close_pane()`, `zoom()`, `set_layout(name)`, `cycle_layout()`, `switch_workspace(n)`, `switch_session(name)`, `new_session()`, `set_root(path)`, `clear_root()`, `rename_workspace(name)`, `rename_session(name)`, `send_keys(text)`, `reload()`, `quit()` |
-| `ctx` table | Passed to every callback, hook, and status widget: `session`, `workspace`, `workspace_name`, `workspace_root`, `layout`, `cwd`, `pane_count`, `cols`, `rows` |
+See [**`docs/lua-api.md`**](docs/lua-api.md) for the complete Lua API documentation (`theme`, `options`, `bind`, `layout`, `command`, `status`, `on`, `ctx`, and all imperative actions).
 
 ---
 
@@ -280,6 +244,7 @@ bspmux/
 │   └── plugins/
 │       └── layouts.lua    # Example Lua plugin: dwm, monocle, fibonacci & 3-column centered layouts
 └── docs/
+    ├── lua-api.md             # Complete Lua configuration & plugin API guide
     ├── demo.gif               # Real live PTY recording of bspmux
     ├── screenshot-tiling.png  # Real capture: BSP layout & status bar
     ├── screenshot-palette.png # Real capture: fuzzy Command Palette (`Alt+Space`)

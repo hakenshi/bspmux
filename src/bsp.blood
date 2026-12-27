@@ -786,7 +786,11 @@ pub fn layout_monocle(pane_ids: [u64], focused: u64, area: Rect) -> TreeLayout {
     TreeLayout { leaves, dividers }
 }
 
-/// Computes a Fibonacci / Dwindle spiral layout (`V -> H -> V -> H` alternating splits).
+/// Golden ratio inverse (`1 / phi ~= 0.618`) in permille for true Fibonacci spiral tiling.
+pub const GOLDEN_RATIO: u64 = 618
+
+/// Computes a true clockwise golden-ratio Fibonacci spiral layout
+/// (`Left -> Top -> Right -> Bottom`, curling inward by `0.618` at each step).
 pub fn layout_fibonacci(pane_ids: [u64], area: Rect, first_ratio: u64) -> TreeLayout {
     let leaves: Vec<LeafRect> = []
     let dividers: Vec<Divider> = []
@@ -801,13 +805,23 @@ pub fn layout_fibonacci(pane_ids: [u64], area: Rect, first_ratio: u64) -> TreeLa
             leaves.push(LeafRect { pane_id: pid, rect: rem })
             break
         }
-        let dir = if i % 2 == 0 { SplitDir.Vertical } else { SplitDir.Horizontal }
-        let ratio = if i == 0 { clamp_ratio(first_ratio) } else { RATIO_DEFAULT }
-        let parts = split_rects(rem, dir, ratio)
+        let side = i % 4
+        let ratio = if i == 0 { clamp_ratio(first_ratio) } else { GOLDEN_RATIO }
+        let dir = if side == 0 || side == 2 { SplitDir.Vertical } else { SplitDir.Horizontal }
+        let split_r = if side == 2 || side == 3 { 1000 - ratio } else { ratio }
+        let parts = split_rects(rem, dir, split_r)
         let first_r = parts.0
         let div_opt = parts.1
-        let rest_r = parts.2
-        leaves.push(LeafRect { pane_id: pid, rect: first_r })
+        let second_r = parts.2
+        if side == 0 || side == 1 {
+            // Left (0) or Top (1): place pane in first half, curl inward into second half.
+            leaves.push(LeafRect { pane_id: pid, rect: first_r })
+            rem = second_r
+        } else {
+            // Right (2) or Bottom (3): place pane in second half, curl inward into first half.
+            leaves.push(LeafRect { pane_id: pid, rect: second_r })
+            rem = first_r
+        }
         if div_opt is .Some(d) {
             dividers.push(Divider {
                 split_node: MASTER_DIVIDER_NODE + i,
@@ -817,7 +831,6 @@ pub fn layout_fibonacci(pane_ids: [u64], area: Rect, first_ratio: u64) -> TreeLa
                 len: d.len,
             })
         }
-        rem = rest_r
     }
     TreeLayout { leaves, dividers }
 }
