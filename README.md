@@ -1,134 +1,169 @@
+<div align="center">
+
 # bspmux
 
-> Um multiplexador de terminal enxuto, orientado a teclado, com motor de árvore binária (BSPWM), auto-tiling e persistência de sessão contínua. Sem leader keys, sem inchaço de plugins e sem arquivos de configuração gigantescos.
+**A lean, zero-leader-key, BSP tiling terminal multiplexer written in [Blood](https://github.com/anomalyco/blood).**
+
+[![Built with Blood](https://img.shields.io/badge/built%20with-Blood%200.0.25-50dc78?style=flat-square&logoColor=white)](https://github.com/anomalyco/blood)
+[![Binary Size](https://img.shields.io/badge/binary-2.6%20MB%20native-74c2d6?style=flat-square)](#install)
+[![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-1e222d?style=flat-square)](#install)
+[![License: MIT](https://img.shields.io/badge/license-MIT-828ca2?style=flat-square)](LICENSE)
+
+[Why bspmux](#why-bspmux) · [Keybindings](#keybindings) · [Workspaces & Sessions](#workspaces--sessions) · [Lua Binds](#hyprland-style-lua-binds) · [Install](#install) · [Architecture](#architecture)
+
+<br>
+
+![bspmux kinetic demo rendered with Bloodshot](docs/demo.gif)
+
+<sub>Motion graphic rendered with <a href="https://github.com/anomalyco/bloodshot">Bloodshot</a> — Blood's code-first film &amp; motion-graphics engine.</sub>
+
+</div>
 
 ---
 
-## 1. O Problema & O Manifesto
+## Why bspmux
 
-O `tmux` acumulou três décadas de complexidade. Ele reimplementou um editor de texto (copy mode), uma linguagem de script inteira com parsers de formatação em string, e impõe o uso de atalhos bizarros com *leader key* (`Ctrl-b`) que quebram o fluxo de trabalho moderno.
+`tmux` accumulated three decades of complexity — a built-in text editor (copy mode), a bespoke scripting/format language, plugin managers (`tpm`, `tmux-resurrect`, `tmux-continuum`), and awkward `Ctrl-b` prefix chords (`Ctrl-b :rename-session`) that break flow.
 
-O **bspmux** é a resposta minimalista inspirada no **bspwm**:
-1. **Zero Leader Key:** Comandos executados diretamente via modificadores (`Alt`) ou cliques do mouse.
-2. **Auto-Tiling:** A tela é fatiada automaticamente usando uma árvore de partição binária (BSP). Você aperta uma tecla e o espaço é dividido pelo lado mais proporcional.
-3. **Persistência Nativa Automática:** Spawne uma janela, redimensione ou feche — o estado é gravado atomicamente no disco instantaneamente. Reinicie e tudo volta de onde parou.
-4. **Neovim como Cidadão de Primeira Classe:** Latência mínima, repasse transparente de sequências de escape, área de transferência unificada via OSC 52 e suporte a modos modernos de teclado e mouse.
-5. **UI Espartana:** Linhas divisórias finas de 1 caractere, destaque visual sutil em verde no pane ativo e uma barra de rodapé de exatamente 1 linha.
+**`bspmux`** throws all of that away and behaves like a **tiling window manager (`bspwm` / `Hyprland`) inside your terminal**:
+
+- **Zero Leader Key.** Every navigation, split, resize, and workspace action is a direct `Alt` chord or mouse gesture.
+- **Auto-Tiling BSP Tree.** Press `Alt+Enter` and the focused pane splits automatically along its longest visual axis (accounting for ~2:1 terminal cell aspect ratio).
+- **100% Focused on Workspace & Session UX.**
+  - **OpenCode-style Command Palette (`Alt+Space`):** fuzzy-search sessions, workspaces, pane actions, and custom Lua binds — no `:command-prompt` ever.
+  - **Instant Session Switcher (`Alt+s`):** sessions default to `0..n` (renameable anytime), stay live in memory while `bspmux` runs, and restore automatically when you launch `bspmux` from anywhere.
+  - **Workspace Root (`Alt+d`):** pin a root directory per workspace so new panes open where you actually work — or leave it unset to inherit the focused pane's live `/proc/<PID>/cwd`.
+- **Native Event-Driven Atomic Persistence.** Every layout change writes atomically to `~/.local/share/bspmux/sessions/` (debounced 150 ms on resize), inspecting `/proc/<PID>/cwd` and `/proc/<PID>/cmdline` on Linux. No plugins required.
+- **Neovim as a First-Class Citizen.** Full 24-bit truecolor, Kitty keyboard protocol, DEC Mode `2048` in-band resize (~1–6 ms redraws in Neovim 0.13), SGR mouse passthrough, bracketed paste, cursor shape sync (`DECSCUSR`), and OSC 52 clipboard passthrough.
+- **Hyprland-style Lua Binds.** Optional `~/.config/bspmux/init.lua` powered by Blood's embedded `pkg/lua` VM to launch tools in splits or centered floating scratchpad popups (`lazygit`, `btop`, `nvim`).
+- **Lean Single Binary.** Compiles to a **2.6 MB** native executable with compile-time linear PTY ownership (zero leaked descriptors/child processes).
 
 ---
 
-## 2. Interface do Usuário (UI)
+## Live Preview
 
-Inspirada na simplicidade máxima:
+<div align="center">
 
+![bspmux running live in Hyprland with Neovim](docs/screenshot.jpg)
+
+<sub>Spartan 1-line bottom status bar (`0  1:bspmux*`) with full terminal transparency and zero wasted chrome.</sub>
+
+</div>
+
+---
+
+## Keybindings
+
+No prefixes, no modal command line, no keybind config boilerplate:
+
+| Key / Action | Effect |
+|---|---|
+| `Alt + Enter` | Auto-split focused pane along longest visual axis |
+| `Alt + q` | Close focused pane (or popup); removes empty workspace, exits on last pane |
+| `Alt + h / j / k / l` | Move focus left / down / up / right |
+| `Alt + Shift + h / j / k / l` | Swap focused pane with neighbor |
+| `Alt + Ctrl + h / j / k / l` | Resize nearest split ratio |
+| `Alt + f` | Zoom / unzoom focused pane |
+| `Alt + 1..9` | Switch to workspace `1..9` (creates it on demand like `bspwm`/`Hyprland`) |
+| `Alt + Shift + 1..9` | Move focused pane to workspace `1..9` |
+| `Alt + Space` | Open **Command Palette** (fuzzy search across everything) |
+| `Alt + s` | Open **Session Switcher** (`Ctrl+n` new, `Ctrl+r` rename, `Ctrl+d` delete) |
+| `Alt + r` | Rename current workspace (leave blank for dynamic active process name) |
+| `Alt + d` | Set / edit / clear **workspace root directory** |
+| `Alt + PgUp / PgDn` | Scroll pane scrollback history |
+| Mouse click | Focus pane (or switch workspace / open sessions on the status bar) |
+| Mouse drag on divider | Resize split ratio in real time |
+| Mouse wheel | Scroll pane history (or forward directly to Neovim when mouse tracking is on) |
+
+---
+
+## Workspaces & Sessions
+
+```sh
+bspmux              # Resume last active session right in the directories you left off
+bspmux work         # Open or create a named session
+bspmux list         # List saved sessions (* marks active)
 ```
-┌──────────────────────────────────┬──────────────────────────────────┐
-│ $ fish                           │ ~/projects/bspmux                │
-│ Type help for instructions       │ $ nvim main.go                   │
-│                                  │                                  │
-│                                  │                                  │
-│                                  │                                  │
-│                                  │                                  │
-│                                  │                                  │
-│                                  │                                  │
-└──────────────────────────────────┴──────────────────────────────────┘
- 0  1:fish*  2:nvim                                  Oct 22 05:33 makima
+
+- **Auto-numbered sessions (`0`, `1`, `2`, ...):** rename any session cleanly from `Alt+s` (`Ctrl+r`) or `Alt+Space`.
+- **Workspace root resolution:** when spawning a new pane (`Alt+Enter` or a Lua bind), `bspmux` resolves the directory in order:
+  1. Explicit `cwd` option on a Lua bind (if set)
+  2. Current **workspace root** (`Alt+d`, displayed as `[~/projects/bspmux]` in the bar)
+  3. Focused pane's live `/proc/<PID>/cwd` — never stuck in the folder where `bspmux` was originally launched.
+- **State files:** stored atomically under `~/.local/share/bspmux/` (`state.json` and `sessions/<name>.json`).
+
+---
+
+## Hyprland-style Lua Binds
+
+Works with **zero configuration** out of the box. When you want quick-launch binds for programs or scratchpad popups, create `~/.config/bspmux/init.lua`:
+
+```lua
+-- Floating centered scratchpad popups (auto-close when the program exits; press again to toggle)
+bind("alt+g", "lazygit", { mode = "popup", label = "Lazygit" })
+bind("alt+b", "btop", { mode = "popup", label = "System Monitor" })
+
+-- Auto-split panes (auto-close on exit by default, or set `stay = true` to drop into $SHELL)
+bind("alt+n", "nvim")
+bind("alt+t", { "fish", "-i" }, { stay = true })
+
+-- Optional: override default shell (defaults to $SHELL)
+-- set_shell("/usr/bin/fish")
 ```
 
-* **Divisores:** Apenas 1 caractere de largura (`│` ou `─`). O separador adjacente ao pane focado fica verde; os demais permanecem na cor discreta do terminal.
-* **Rodapé (1 Linha):**
-  * **Esquerda:** Índice da sessão e lista de workspaces (`0  1:fish*  2:nvim`).
-  * **Direita:** Data, hora e hostname do sistema.
-* **Fontes:** Funciona em qualquer terminal sem necessidade de fontes patchadas (Nerd Fonts).
+Every Lua bind also shows up inside the **Command Palette** (`Alt+Space`), and you can hot-reload `init.lua` live via `Alt+Space` → `Reload init.lua`.
 
 ---
 
-## 3. Mapa de Controles (In-Band / Zero Prefix)
+## Install
 
-Todas as ações acontecem diretamente dentro da TUI, sem necessidade de pressionar prefixos:
+### Prerequisites
 
-| Tecla / Ação | Função |
-| :--- | :--- |
-| `Alt + Enter` | **Auto-Split:** Divide o pane focado pelo lado mais longo (vertical se $w > 2h$, senão horizontal) |
-| `Alt + q` | **Fechar:** Encerra o pane atual e reequilibra a árvore |
-| `Alt + h/j/k/l` | **Navegação:** Move o foco direcionalmente entre os panes adjacentes |
-| `Alt + 1..9` | **Workspaces:** Alterna imediatamente para a workspace selecionada |
-| `Alt + Shift + 1..9`| **Mover:** Move o pane focado para a workspace informada |
-| **Clique do Mouse** | Foca no pane clicado |
-| **Arrasto na Borda** | Redimensiona a proporção da divisão em tempo real |
+- **Linux x86-64** (glibc 2.27+, Clang 16+)
+- **[Blood](https://github.com/anomalyco/blood) `0.0.25+`**:
 
----
-
-## 4. Persistência & Auto-Save Reativo
-
-Esqueça plugins externos como `tmux-resurrect`. A persistência é nativa:
-
-* **Orientada a Eventos:** Qualquer mutação na árvore (criar pane, fechar pane, trocar workspace) dispara imediatamente a gravação do estado em `~/.local/share/bspmux/sessions/`.
-* **Debounce em Resize:** Eventos contínuos de redimensionamento usam uma janela de 100ms a 200ms para evitar I/O desnecessário no disco.
-* **Gravação Atômica:** O estado é escrito em um arquivo temporário e atômico via `rename()` no filesystem do Linux, prevenindo qualquer corrupção por queda de energia.
-* **Inspeção de Processos (`/proc`):**
-  * Diretório de trabalho atual recuperado inspecionando `/proc/<PID>/cwd`.
-  * Comando em execução recuperado via `/proc/<PID>/cmdline`.
-* **Auto-Retomada:** Ao executar o binário, ele lê a sessão anterior e restaura a geometria, pastas e comandos.
-
----
-
-## 5. Estrutura Recomendada do Projeto
-
+```sh
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
+export PATH="$HOME/.blood/bin:$PATH"
 ```
+
+### Build & Install
+
+```sh
+git clone https://github.com/hakenshi/bspmux
+cd bspmux
+blood test
+blood build bspmux.main -o ~/.local/bin/bspmux
+```
+
+---
+
+## Architecture
+
+Built entirely in Blood using first-party packages (`pty`, `vt`, `terminal`, `lua`, `time`, `fuzzy`) — zero external C frameworks, zero daemon complexity, and compile-time linear resource safety:
+
+```text
 bspmux/
-├── cmd/
-│   └── bspmux/
-│       └── main.go         # Ponto de entrada: inicializa terminal cru e loop de eventos
-├── internal/
-│   ├── bsp/                # Motor de árvore binária pura (nós, splits e cálculo de retângulos)
-│   ├── pty/                # Gerenciamento de processos filhos via PTY (pseudo-terminais)
-│   ├── vt/                 # Matriz de células e parser VT/ANSI em memória
-│   ├── ui/                 # Compositor: desenha divisores finos e barra de rodapé
-│   └── session/            # Serialização atômica JSON e leitura do /proc
-├── go.mod
-└── README.md
+├── main.blood             # Entry point, CLI, epoll multiplexing & SIGWINCH handling
+├── package.blood          # Blood manifest & explicit capability grants
+├── src/
+│   ├── bsp.blood          # Pure BSP tree engine (splits, geometry, nav, swap, resize, drag)
+│   ├── pane.blood         # Linear PTY + VT500 emulator, key/mouse/OSC 52/Mode 2048 routing
+│   ├── proc.blood         # Linux /proc/<pid> foreground tpgid, cwd, comm & cmdline reader
+│   ├── session.blood      # Atomic JSON session/workspace persistence & auto-restore
+│   ├── config.blood       # Embedded Lua VM (pkg/lua) for Hyprland-style bind() config
+│   ├── palette.blood      # OpenCode-style Command Palette, Session Switcher & fuzzy ranker
+│   ├── render.blood       # Diff-encoded TUI compositor, green active junctions & status bar
+│   ├── app.blood          # Multi-session state machine & non-blocking pane teardown
+│   └── *_tests.blood      # Unit tests for BSP, /proc, MemFs persistence, Lua & renderer
+└── docs/
+    ├── demo.gif           # Kinetic demo rendered with Bloodshot
+    ├── hero.png           # 720p showcase frame rendered with Bloodshot
+    └── screenshot.jpg     # Live capture on Hyprland + Neovim
 ```
 
 ---
 
-## 6. Por que Go é Perfeito para Aprender Aqui (vs C)
+## License
 
-1. **Manipulação de Texto e Strings Real:**
-   * Em C, trabalhar com strings exige `malloc`, `free`, cuidar de `\0` nulo e correr risco de *buffer overflow*.
-   * Em Go, `string` e slices de bytes (`[]byte`) são primitivas nativas de primeira classe, seguras e eficientes.
-2. **Goroutines para Concorrência em PTYs:**
-   * Cada pane tem um processo cuspindo dados em tempo real. Em Go, você simplesmente inicia uma goroutine (`go func() { ... }()`) para ler de cada PTY de forma assíncrona, sem precisar lidar com `epoll` ou `libevent` manual em C.
-3. **Ponteiros Explícitos sem Aritmética Suja:**
-   * O modelo de árvore BSP é excelente para dominar **structs e ponteiros** (`*Node`), sem o perigo de corromper a memória como em C.
-4. **Chamadas de Sistema Diretas no Linux:**
-   * Go compila para um binário estático único sem dependências externas e tem acesso direto às chamadas de sistema (`syscall`, `ioctl`, `signals`).
-
----
-
-## 7. Roteiro de Desenvolvimento (Passo a Passo)
-
-### Marco 1: A Árvore BSP Pura (Sem Terminal)
-* Crie o pacote `internal/bsp`.
-* Defina as structs `Node` com ponteiros `Left` e `Right`, tipo de divisão (`Vertical` ou `Horizontal`) e proporção (`Ratio`).
-* Implemente a função de cálculo de geometria: dada uma largura $W$ e altura $H$, calcule recursivamente as coordenadas `(x, y, w, h)` de cada folha.
-
-### Marco 2: O Primeiro PTY em Raw Mode
-* Use `golang.org/x/term` para colocar o terminal host em *Raw Mode*.
-* Use `github.com/creack/pty` para spawnar o `/bin/bash` ou `/bin/fish`.
-* Conecte o `os.Stdin` no PTY e a saída do PTY no `os.Stdout`.
-
-### Marco 3: Dois Panes e o Compositor Inicial
-* Aloque uma matriz 2D de células (`Cell{Rune, Color}`) para cada pane.
-* Faça o compositor juntar os dois buffers na tela desenhando a linha vertical (`│`) no meio.
-* Intercepte `Alt+Enter` no stdin para disparar o split e enviar sinais de redimensionamento (`SIGWINCH` / `TIOCSWINSZ`) para os PTYs.
-
-### Marco 4: Navegação, Workspaces e Foco
-* Adicione o vetor de workspaces `[]*Workspace`.
-* Implemente os atalhos `Alt+h/j/k/l` e `Alt+1..9`.
-* Mude a cor do divisor adjacente ao pane focado para verde.
-
-### Marco 5: Auto-Save e Inspeção do `/proc`
-* Implemente a persistência JSON acionada por eventos.
-* Leia `/proc/<PID>/cwd` para salvar o caminho exato onde o usuário estava.
-* Ao iniciar o programa, recrie a árvore a partir do arquivo salvo.
+MIT

@@ -1,0 +1,109 @@
+namespace bspmux
+
+test "single pane fills entire area with no dividers" {
+    let t = BspTree.single(1)
+    let area = Rect { x: 0, y: 0, w: 120, h: 40 }
+    let lay = t.layout(area)
+    assert lay.leaves.len() == 1
+    assert lay.dividers.len() == 0
+    assert lay.leaves[0].pane_id == 1
+    assert lay.leaves[0].rect == area
+}
+
+test "auto_split chooses vertical for wide pane and horizontal for tall pane" {
+    let t = BspTree.single(1)
+    let area = Rect { x: 0, y: 0, w: 121, h: 40 }
+    // 121 >= 40 * 2 -> Vertical split (60 | 1 | 60)
+    assert t.auto_split(1, 2, area)
+    let lay1 = t.layout(area)
+    assert lay1.leaves.len() == 2
+    assert lay1.dividers.len() == 1
+    assert lay1.dividers[0].dir == .Vertical
+    assert lay1.dividers[0].x == 60
+    assert lay1.leaves[0].rect == Rect { x: 0, y: 0, w: 60, h: 40 }
+    assert lay1.leaves[1].rect == Rect { x: 61, y: 0, w: 60, h: 40 }
+
+    // Now pane 2 is 60x40 (60 < 80) -> Horizontal split!
+    assert t.auto_split(2, 3, area)
+    let lay2 = t.layout(area)
+    assert lay2.leaves.len() == 3
+    assert lay2.dividers.len() == 2
+    let .Some(r2) = lay2.rect_of(2) else { assert false }
+    let .Some(r3) = lay2.rect_of(3) else { assert false }
+    assert r2.x == 61 && r3.x == 61
+    assert r2.y + r2.h + 1 == r3.y
+}
+
+test "directional navigation across 3 panes" {
+    let t = BspTree.single(1)
+    let area = Rect { x: 0, y: 0, w: 121, h: 41 }
+    assert t.auto_split(1, 2, area)
+    assert t.auto_split(2, 3, area)
+
+    assert t.neighbor(1, .Right, area) == .Some(2)
+    assert t.neighbor(1, .Left, area) == .None
+    assert t.neighbor(2, .Left, area) == .Some(1)
+    assert t.neighbor(2, .Down, area) == .Some(3)
+    assert t.neighbor(3, .Up, area) == .Some(2)
+    assert t.neighbor(3, .Left, area) == .Some(1)
+}
+
+test "remove promotes sibling and returns next focus" {
+    let t = BspTree.single(1)
+    let area = Rect { x: 0, y: 0, w: 121, h: 41 }
+    assert t.auto_split(1, 2, area)
+    assert t.auto_split(2, 3, area)
+
+    assert t.remove(2) == .Some(3)
+    assert t.pane_count() == 2
+    let lay = t.layout(area)
+    assert lay.leaves.len() == 2
+    assert lay.rect_of(3) == .Some(Rect { x: 61, y: 0, w: 60, h: 41 })
+
+    assert t.remove(1) == .Some(3)
+    assert t.pane_count() == 1
+    assert t.layout(area).rect_of(3) == .Some(area)
+
+    assert t.remove(3) == .None
+    assert t.is_empty()
+}
+
+test "swap exchanges two panes without changing geometry" {
+    let t = BspTree.single(1)
+    let area = Rect { x: 0, y: 0, w: 121, h: 40 }
+    assert t.auto_split(1, 2, area)
+    let before1 = t.layout(area).rect_of(1)
+    let before2 = t.layout(area).rect_of(2)
+    assert t.swap(1, 2)
+    assert t.layout(area).rect_of(1) == before2
+    assert t.layout(area).rect_of(2) == before1
+}
+
+test "keyboard resize and mouse divider drag adjust split ratio" {
+    let t = BspTree.single(1)
+    let area = Rect { x: 0, y: 0, w: 101, h: 40 }
+    assert t.auto_split(1, 2, area)
+
+    assert t.resize_pane(1, .Right, 100)
+    let .Some(r1) = t.layout(area).rect_of(1) else { assert false }
+    assert r1.w == 60
+
+    let .Some(div_node) = t.hit_divider(area, 60, 10) else { assert false }
+    assert t.resize_divider_to_pos(div_node, area, 30, 10)
+    let .Some(r1_after) = t.layout(area).rect_of(1) else { assert false }
+    assert r1_after.w == 30
+    assert t.hit_pane(area, 5, 5) == .Some(1)
+    assert t.hit_pane(area, 50, 5) == .Some(2)
+}
+
+test "compact preserves layout after removals" {
+    let t = BspTree.single(1)
+    let area = Rect { x: 0, y: 0, w: 121, h: 41 }
+    assert t.auto_split(1, 2, area)
+    assert t.auto_split(2, 3, area)
+    let _ = t.remove(2)
+    t.compact()
+    assert t.nodes.len() == 3
+    assert t.pane_count() == 2
+    assert t.layout(area).rect_of(3) == .Some(Rect { x: 61, y: 0, w: 60, h: 41 })
+}

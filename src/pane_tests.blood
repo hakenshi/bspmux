@@ -1,0 +1,27 @@
+namespace bspmux
+
+test "parse_osc7_cwd strips file URI host prefix" {
+    assert parse_osc7_cwd("file://makima/home/lonely/projects") == "/home/lonely/projects"
+    assert parse_osc7_cwd("/tmp/work") == "/tmp/work"
+}
+
+test "translate_terminal_key maps common keys and modifiers" {
+    let .Some(k1) = translate_terminal_key(terminal.KEY_ENTER, 0, terminal.KEY_PRESS, 0) else {
+        assert false
+    }
+    assert k1.key == .Enter
+    assert !k1.mods.ctrl && !k1.mods.alt
+
+    let .Some(k2) = translate_terminal_key('c', terminal.MOD_CTRL, terminal.KEY_PRESS, 'c') else {
+        assert false
+    }
+    assert k2.key == .Char('c')
+    assert k2.mods.ctrl
+    assert k2.text == ""
+
+    let .Some(k3) = translate_terminal_key('a', 0, terminal.KEY_PRESS, 'a') else {
+        assert false
+    }
+    assert k3.key == .Char('a')
+    assert k3.text == "a"
+}

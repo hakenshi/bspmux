@@ -1,0 +1,48 @@
+namespace bspmux
+
+test "parse_key_combo parses modifiers and keys" {
+    let .Some(c1) = parse_key_combo("alt+g") else { assert false }
+    assert c1.code == 'g'
+    assert c1.mods == terminal.MOD_ALT
+
+    let .Some(c2) = parse_key_combo("Alt+Shift+F5") else { assert false }
+    assert c2.code == terminal.KEY_F1 + 4
+    assert c2.mods == (terminal.MOD_ALT | terminal.MOD_SHIFT)
+
+    assert key_combo_matches(c1, 'g', terminal.MOD_ALT, .None)
+    assert !key_combo_matches(c1, 'g', terminal.MOD_ALT | terminal.MOD_SHIFT, .None)
+    assert parse_key_combo("invalidkeyname") == .None
+}
+
+test "eval_lua_config loads Hyprland-style binds and shell" {
+    let src = """
+set_shell("/usr/bin/fish")
+bind("alt+g", "lazygit", { mode = "popup", label = "Git UI" })
+bind("alt+n", { "nvim", "." }, { stay = true, cwd = "/tmp" })
+"""
+    let cfg = eval_lua_config(src)
+    assert cfg.error == .None
+    assert cfg.shell == .Some("/usr/bin/fish")
+    assert cfg.binds.len() == 2
+
+    assert cfg.binds[0].combo.code == 'g'
+    assert cfg.binds[0].combo.mods == terminal.MOD_ALT
+    assert cfg.binds[0].cmd_str == "lazygit"
+    assert cfg.binds[0].mode == .Popup
+    assert !cfg.binds[0].stay
+    assert cfg.binds[0].label == "Git UI"
+
+    assert cfg.binds[1].combo.code == 'n'
+    assert cfg.binds[1].argv.len() == 2
+    assert cfg.binds[1].argv[0] == "nvim"
+    assert cfg.binds[1].argv[1] == "."
+    assert cfg.binds[1].mode == .Split
+    assert cfg.binds[1].stay
+    assert cfg.binds[1].cwd == "/tmp"
+}
+
+test "eval_lua_config surfaces syntax errors without crashing" {
+    let cfg = eval_lua_config("bind('alt+g', )")
+    assert cfg.error is .Some(_)
+    assert cfg.binds.len() == 0
+}

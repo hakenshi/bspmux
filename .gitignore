@@ -1,13 +1,9 @@
-# Binaries
-bin/
-dist/
-bspmux
-
-# IDE / Editors
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# OS / Sessions
-*.tmp
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/bspmux

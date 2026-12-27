@@ -1,0 +1,463 @@
+namespace bspmux
+
+pub struct Pane {
+    pub id: u64
+    pub pty: pty.Pty
+    pub term: vt.Terminal
+    pub cwd: str
+    pub title: str
+    pub comm: str
+    pub stay_on_exit: bool
+    pub exited: bool
+    pub pid: u32
+    pub raw_fd: i32
+}
+
+pub fn default_shell(cfg: Config) -> str needs { std.sys.Env } {
+    if cfg.shell is .Some(s) && s.len() > 0 {
+        return s.clone()
+    }
+    let env_sh = std.sys.Env.var("SHELL") ?? ""
+    if env_sh.len() > 0 { env_sh } else { "/bin/sh" }
+}
+
+priv fn build_spawn_options(
+    cwd: str,
+    cols: u64,
+    rows: u64,
+    session_name: str,
+) -> pty.SpawnOptions {
+    let c = if cols < 1 { 1u16 } else if cols > 65535 { 65535u16 } else { cols.to_u16() }
+    let r = if rows < 1 { 1u16 } else if rows > 65535 { 65535u16 } else { rows.to_u16() }
+    let env_set: Vec<(str, str)> = [
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+        ("BSPMUX", "1"),
+        ("BSPMUX_SESSION", session_name.clone()),
+    ]
+    pty.SpawnOptions {
+        cwd: cwd.clone(),
+        env: pty.EnvPolicy.Overlay { set: move env_set, unset: [] },
+        size: pty.WinSize.new(r, c),
+    }
+}
+
+pub fn Pane.spawn_shell(
+    id: u64,
+    shell: str,
+    cwd: str,
+    cols: u64,
+    rows: u64,
+    session_name: str,
+) -> Pane needs { pty.PtySys } fails { std.sys.IoError } {
+    let opts = build_spawn_options(cwd, cols, rows, session_name)
+    let args: Vec<str> = []
+    let p = pty.Pty.spawn(shell, args, opts)?
+    let pid = p.process_id().raw()
+    let raw_fd = p.wait_handle().as_raw_fd() ?? -1
+    let c = if cols < 1 { 1 } else { cols }
+    let r = if rows < 1 { 1 } else { rows }
+    Pane {
+        id,
+        pty: move p,
+        term: vt.Terminal.new(r, c),
+        cwd: cwd.clone(),
+        title: "",
+        comm: path_basename(shell),
+        stay_on_exit: false,
+        exited: false,
+        pid,
+        raw_fd,
+    }
+}
+
+pub fn Pane.spawn_command(
+    id: u64,
+    shell: str,
+    cmd_str: str,
+    argv: [str],
+    cwd: str,
+    cols: u64,
+    rows: u64,
+    session_name: str,
+    stay_on_exit: bool,
+) -> Pane needs { pty.PtySys } fails { std.sys.IoError } {
+    let opts = build_spawn_options(cwd, cols, rows, session_name)
+    let prog = shell.clone()
+    let args: Vec<str> = []
+    let initial_comm = path_basename(shell)
+
+    if !stay_on_exit && argv.len() > 0 {
+        prog = argv[0].clone()
+        initial_comm = path_basename(prog)
+        for i in 1..argv.len() {
+            args.push(argv[i].clone())
+        }
+    } else if cmd_str.len() > 0 {
+        let full_cmd = if stay_on_exit {
+            "${cmd_str}; exec ${std.os.shell_quote(shell)}"
+        } else {
+            cmd_str.clone()
+        }
+        args.push("-c")
+        args.push(move full_cmd)
+        let first_word = cmd_str.trim().split(" ")[0]
+        if first_word.len() > 0 {
+            initial_comm = path_basename(first_word)
+        }
+    } else if argv.len() > 0 {
+        let quoted: Vec<str> = []
+        for a in argv {
+            quoted.push(std.os.shell_quote(a))
+        }
+        let joined = std.text.join(quoted, " ")
+        let full_cmd = "${joined}; exec ${std.os.shell_quote(shell)}"
+        args.push("-c")
+        args.push(move full_cmd)
+        initial_comm = path_basename(argv[0])
+    }
+
+    let p = pty.Pty.spawn(prog, args, opts)?
+    let pid = p.process_id().raw()
+    let raw_fd = p.wait_handle().as_raw_fd() ?? -1
+    let c = if cols < 1 { 1 } else { cols }
+    let r = if rows < 1 { 1 } else { rows }
+    Pane {
+        id,
+        pty: move p,
+        term: vt.Terminal.new(r, c),
+        cwd: cwd.clone(),
+        title: "",
+        comm: initial_comm,
+        stay_on_exit,
+        exited: false,
+        pid,
+        raw_fd,
+    }
+}
+
+pub fn Pane.close(move p: Pane) needs { pty.PtySys, std.os.Libc } {
+    let _ = p.pty.kill_and_close()
+}
+
+pub fn Pane.resize(mut p: Pane, cols: u64, rows: u64) needs { pty.PtySys, std.os.Libc } {
+    let c = if cols < 1 { 1 } else { cols }
+    let r = if rows < 1 { 1 } else { rows }
+    let cur = p.term.size()
+    if cur.cols == c && cur.rows == r {
+        return
+    }
+    p.term.resize(r, c)
+    let c16 = if c > 65535 { 65535u16 } else { c.to_u16() }
+    let r16 = if r > 65535 { 65535u16 } else { r.to_u16() }
+    let _ = try p.pty.resize(pty.WinSize.new(r16, c16))
+    if p.term.modes.in_band_resize {
+        let rep = p.term.encode_resize_report()
+        if rep.len() > 0 {
+            let _ = try p.pty.write_all(rep)
+        }
+    }
+}
+
+/// Parses an OSC 7 `file://host/path` URI into a local filesystem path.
+pub fn parse_osc7_cwd(raw: str) -> str {
+    if !raw.starts_with("file://") {
+        return raw.clone()
+    }
+    let after: view str = raw[7..]
+    let slash = after.find("/") ?? 0
+    if slash >= after.len() {
+        return ""
+    }
+    let path_part: view str = after[slash..]
+    path_part.to_owned()
+}
+
+/// Drains available PTY output into the VT emulator (capped per tick for responsiveness).
+pub fn Pane.drain_output(
+    mut p: Pane,
+    mut rx_buf: std.bytes.Bytes,
+    mut osc52_out: Vec<std.bytes.Bytes>,
+) -> bool needs { pty.PtySys, std.os.Libc } {
+    let changed = false
+    let total_read: u64 = 0
+    let max_per_tick: u64 = 65_536
+
+    let zero_timeout = std.time.Duration { ns: 0 }
+    while total_read < max_per_tick {
+        rx_buf.clear()
+        let n = match try p.pty.read_within(mut rx_buf, zero_timeout) {
+            .Ok(got) => got
+            .Err(e) => {
+                if e.kind is std.sys.IoKind.WouldBlock | std.sys.IoKind.TimedOut {
+                    break
+                }
+                p.exited = true
+                changed = true
+                break
+            }
+        }
+        if n == 0 {
+            if p.pty.is_eof() {
+                p.exited = true
+                changed = true
+            }
+            break
+        }
+        total_read += n
+        let was_inband = p.term.modes.in_band_resize
+        p.term.feed(rx_buf)
+        if !was_inband && p.term.modes.in_band_resize {
+            let rep = p.term.encode_resize_report()
+            if rep.len() > 0 {
+                let _ = try p.pty.write_all(rep)
+            }
+        }
+        changed = true
+    }
+
+    let evs: Vec<vt.Event> = []
+    p.term.drain_events(mut evs)
+    for ev in move evs {
+        match move ev {
+            .Reply(bytes) => {
+                let _ = try p.pty.write_all(bytes)
+            }
+            .Title(t) => {
+                p.title = move t
+                changed = true
+            }
+            .Cwd(c) => {
+                let parsed = parse_osc7_cwd(c)
+                if parsed.len() > 0 {
+                    p.cwd = move parsed
+                }
+            }
+            .OscExt(ext) => {
+                match move ext {
+                    .Clipboard { selection, data: .Some(raw), .. } => {
+                        let seq = std.bytes.Bytes.with_capacity(16 + selection.len() + raw.len())
+                        seq.push_str("\x1b]52;")
+                        if selection.len() > 0 {
+                            seq.push_str(selection)
+                        } else {
+                            seq.push_byte('c')
+                        }
+                        seq.push_byte(';')
+                        seq.push_bytes(raw)
+                        seq.push_byte(7)
+                        osc52_out.push(move seq)
+                    }
+                    _ => ()
+                }
+            }
+            _ => ()
+        }
+    }
+
+    if !p.exited {
+        if p.pty.try_wait() is .Some(_) || p.pty.is_eof() {
+            p.exited = true
+            changed = true
+        }
+    }
+    changed
+}
+
+pub fn terminal_mods_to_vt(mods: u8) -> vt.KeyMods {
+    vt.KeyMods {
+        shift: (mods & terminal.MOD_SHIFT) != 0,
+        alt: (mods & terminal.MOD_ALT) != 0,
+        ctrl: (mods & terminal.MOD_CTRL) != 0,
+        super_key: (mods & terminal.MOD_SUPER) != 0,
+        caps_lock: (mods & terminal.MOD_CAPS_LOCK) != 0,
+        num_lock: (mods & terminal.MOD_NUM_LOCK) != 0,
+    }
+}
+
+pub fn translate_terminal_key(code: u32, mods: u8, kind: u8, key: u32) -> Option<vt.KeyEvent> {
+    let action = if kind == terminal.KEY_RELEASE {
+        vt.KeyAction.Release
+    } else if kind == terminal.KEY_REPEAT {
+        vt.KeyAction.Repeat
+    } else {
+        vt.KeyAction.Press
+    }
+    // Only forward releases if needed; most terminals/apps expect Press/Repeat.
+    let vmods = terminal_mods_to_vt(mods)
+    let vkey: Option<vt.Key> = if code == terminal.KEY_ENTER {
+        .Some(.Enter)
+    } else if code == terminal.KEY_TAB {
+        .Some(.Tab)
+    } else if code == terminal.KEY_BACKSPACE {
+        .Some(.Backspace)
+    } else if code == terminal.KEY_ESCAPE {
+        .Some(.Escape)
+    } else if code == terminal.KEY_INSERT {
+        .Some(.Insert)
+    } else if code == terminal.KEY_DELETE {
+        .Some(.Delete)
+    } else if code == terminal.KEY_LEFT {
+        .Some(.Left)
+    } else if code == terminal.KEY_RIGHT {
+        .Some(.Right)
+    } else if code == terminal.KEY_UP {
+        .Some(.Up)
+    } else if code == terminal.KEY_DOWN {
+        .Some(.Down)
+    } else if code == terminal.KEY_HOME {
+        .Some(.Home)
+    } else if code == terminal.KEY_END {
+        .Some(.End)
+    } else if code == terminal.KEY_PAGE_UP {
+        .Some(.PageUp)
+    } else if code == terminal.KEY_PAGE_DOWN {
+        .Some(.PageDown)
+    } else if code >= terminal.KEY_F1 && code < terminal.KEY_F1 + 35 {
+        let fnum = (code - terminal.KEY_F1 + 1).to_u8()
+        .Some(.F(fnum))
+    } else if code > 0 && code <= 0x10FFFF {
+        let eff_code = if key > 0 && (vmods.ctrl || vmods.alt) { key } else { code }
+        .Some(.Char(eff_code))
+    } else {
+        .None
+    }
+
+    match vkey {
+        .Some(k) => {
+            let txt = if action != .Release && !vmods.ctrl && !vmods.alt && code >= 32 && code <= 0x10FFFF && code < 0xE000 {
+                let s: str = ""
+                if std.text.Char.check(code) is .Some(ch) {
+                    std.text.push_char(mut s, ch)
+                }
+                s
+            } else {
+                ""
+            }
+            .Some(vt.KeyEvent { key: k, mods: vmods, action, text: move txt })
+        }
+        .None => .None
+    }
+}
+
+pub fn Pane.send_key(
+    mut p: Pane,
+    code: u32,
+    mods: u8,
+    kind: u8,
+    key: u32,
+) needs { pty.PtySys, std.os.Libc } {
+    if p.term.primary.scroll_offset > 0 && kind != terminal.KEY_RELEASE {
+        p.term.scroll(.Bottom)
+    }
+    if translate_terminal_key(code, mods, kind, key) is .Some(kev) {
+        let enc = p.term.encode_key(kev, .None)
+        if enc.len() > 0 {
+            let _ = try p.pty.write_all(enc)
+        }
+    }
+}
+
+pub fn Pane.send_paste(mut p: Pane, text: str) needs { pty.PtySys, std.os.Libc } {
+    if p.term.primary.scroll_offset > 0 {
+        p.term.scroll(.Bottom)
+    }
+    let enc = p.term.encode_paste(text)
+    if enc.len() > 0 {
+        let _ = try p.pty.write_all(enc)
+    }
+}
+
+pub fn Pane.send_mouse(
+    mut p: Pane,
+    kind: u8,
+    button: u8,
+    mods: u8,
+    rel_col: u64,
+    rel_row: u64,
+) -> bool needs { pty.PtySys, std.os.Libc } {
+    if p.term.modes.mouse_tracking is .None {
+        return false
+    }
+    let (vbtn, vact) = if kind == terminal.MOUSE_SCROLL_UP {
+        (vt.MouseButton.WheelUp, vt.MouseAction.Press)
+    } else if kind == terminal.MOUSE_SCROLL_DOWN {
+        (vt.MouseButton.WheelDown, vt.MouseAction.Press)
+    } else if kind == terminal.MOUSE_SCROLL_LEFT {
+        (vt.MouseButton.WheelLeft, vt.MouseAction.Press)
+    } else if kind == terminal.MOUSE_SCROLL_RIGHT {
+        (vt.MouseButton.WheelRight, vt.MouseAction.Press)
+    } else {
+        let b = if button == 0 {
+            vt.MouseButton.Left
+        } else if button == 1 {
+            vt.MouseButton.Middle
+        } else if button == 2 {
+            vt.MouseButton.Right
+        } else if button >= 4 {
+            vt.MouseButton.Extra(button)
+        } else {
+            vt.MouseButton.None
+        }
+        let a = if kind == terminal.MOUSE_RELEASE {
+            vt.MouseAction.Release
+        } else if kind == terminal.MOUSE_MOVE || kind == terminal.MOUSE_DRAG {
+            vt.MouseAction.Move
+        } else {
+            vt.MouseAction.Press
+        }
+        (b, a)
+    }
+    let mev = vt.MouseEvent {
+        button: vbtn,
+        action: vact,
+        mods: terminal_mods_to_vt(mods),
+        col: rel_col,
+        row: rel_row,
+    }
+    let enc = p.term.encode_mouse(mev)
+    if enc.len() > 0 {
+        let _ = try p.pty.write_all(enc)
+        return true
+    }
+    false
+}
+
+pub fn Pane.send_focus(mut p: Pane, focused: bool) needs { pty.PtySys, std.os.Libc } {
+    if !p.term.modes.focus_events {
+        return
+    }
+    let enc = p.term.encode_focus(focused)
+    if enc.len() > 0 {
+        let _ = try p.pty.write_all(enc)
+    }
+}
+
+pub fn Pane.refresh_proc(mut p: Pane) -> ProcInfo needs { std.sys.Fs } {
+    let info = inspect_proc(p.pid, p.cwd)
+    if info.cwd.len() > 0 {
+        p.cwd = info.cwd.clone()
+    }
+    if info.comm.len() > 0 {
+        p.comm = info.comm.clone()
+    }
+    info
+}
+
+pub fn Pane.display_name(p: Pane) -> str {
+    if p.comm.len() > 0 {
+        return p.comm.clone()
+    }
+    if p.title.len() > 0 {
+        return p.title.clone()
+    }
+    "shell"
+}
+
+pub fn Pane.scroll_offset(p: Pane) -> u64 {
+    if p.term.modes.screen is .Alternate {
+        0
+    } else {
+        p.term.primary.scroll_offset
+    }
+}

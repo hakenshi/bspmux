@@ -1,0 +1,7 @@
+Package {
+    name: "bspmux"
+    version: "0.1.0"
+    entry: "bspmux.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "pty", source: .Blood, allow_ffi: true }, Dep { name: "vt", source: .Blood }, Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }, Dep { name: "lua", source: .Blood }, Dep { name: "time", source: .Blood, caps: [.Fs] }, Dep { name: "fuzzy", source: .Blood }]
+}

@@ -1,0 +1,106 @@
+namespace bspmux
+
+@derive(Eq, Show)
+pub enum PaletteAction {
+    SwitchSession { name: str }
+    NewSession
+    RenameSession
+    DeleteSession { name: str }
+    SwitchWorkspace { number: u64 }
+    RenameWorkspace
+    SetWorkspaceRootCurrent
+    SetWorkspaceRootPrompt
+    ClearWorkspaceRoot
+    AutoSplit
+    ToggleZoom
+    ClosePane
+    ReloadConfig
+    RunUserBind { index: u64 }
+    Quit
+}
+
+pub struct PaletteItem {
+    pub category: str
+    pub title: str
+    pub detail: str
+    pub shortcut: str
+    pub action: PaletteAction
+}
+
+@derive(Copy, Eq, Show)
+pub enum PromptKind {
+    RenameWorkspace
+    RenameSession
+    NewSessionName
+    SetWorkspaceRoot
+}
+
+pub enum Overlay {
+    None
+    Palette { query: str, selected: u64, sessions_only: bool }
+    Prompt { kind: PromptKind, title: str, hint: str, value: str }
+}
+
+/// Removes the last UTF-8 scalar from `s`.
+pub fn pop_last_char(s: str) -> str {
+    if s.len() == 0 {
+        return ""
+    }
+    let idx = s.floor_char_boundary(s.len() - 1)
+    let kept: view str = s[..idx]
+    kept.to_owned()
+}
+
+/// Appends a printable Unicode scalar to `s`.
+pub fn push_input_char(mut s: str, code: u32) {
+    if code < 32 || code > 0x10FFFF {
+        return
+    }
+    if std.text.Char.check(code) is .Some(ch) {
+        std.text.push_char(mut s, ch)
+    }
+}
+
+@derive(Copy)
+priv struct ScoredIdx {
+    idx: u64
+    score: i64
+}
+
+/// Fuzzy-filters `items` by `query` using `pkg/fuzzy`, returning indices ranked best-first.
+pub fn filter_palette_items(items: [PaletteItem], query: str) -> Vec<u64> {
+    let q = query.trim()
+    if q.len() == 0 {
+        let all: Vec<u64> = []
+        for i in 0..items.len() {
+            all.push(i)
+        }
+        return all
+    }
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let scored: Vec<ScoredIdx> = []
+    for i in 0..items.len() {
+        let hay = "${items[i].category} ${items[i].title} ${items[i].detail} ${items[i].shortcut}"
+        if matcher.score_only(q, hay) is .Some(sc) {
+            scored.push(ScoredIdx { idx: i, score: sc })
+        }
+    }
+    scored.sort_by { a, b =>
+        if a.score > b.score {
+            Ordering.Less
+        } else if a.score < b.score {
+            Ordering.Greater
+        } else if a.idx < b.idx {
+            Ordering.Less
+        } else if a.idx > b.idx {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+    let out: Vec<u64> = []
+    for s in scored {
+        out.push(s.idx)
+    }
+    out
+}

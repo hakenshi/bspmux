@@ -1,0 +1,315 @@
+namespace bspmux
+
+@derive(Copy, Eq, Show)
+pub enum SpawnMode {
+    Split
+    Popup
+}
+
+@derive(Copy, Eq, Show)
+pub struct KeyCombo {
+    pub code: u32
+    pub mods: u8
+}
+
+pub struct UserBind {
+    pub combo_str: str
+    pub combo: KeyCombo
+    pub cmd_str: str
+    pub argv: Vec<str>
+    pub mode: SpawnMode
+    pub stay: bool
+    pub cwd: str
+    pub label: str
+}
+
+pub struct Config {
+    pub binds: Vec<UserBind>
+    pub shell: Option<str>
+    pub error: Option<str>
+}
+
+pub fn Config.default() -> Config {
+    Config { binds: [], shell: .None, error: .None }
+}
+
+pub fn config_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) && xdg.len() > 0 {
+        return std.path.join(std.path.join(xdg, "bspmux"), "init.lua")
+    }
+    let home = std.sys.Env.var("HOME") ?? "."
+    std.path.join(std.path.join(home, ".config/bspmux"), "init.lua")
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+pub fn ascii_lower_cp(cp: u32) -> u32 {
+    if cp >= 'A' && cp <= 'Z' { cp + 32 } else { cp }
+}
+
+priv fn ascii_lower_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        out.push_byte(ascii_lower_byte(s.byte(i)))
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Parses a Hyprland-style combo string like `"alt+g"`, `"alt+shift+t"`, `"alt+ctrl+f1"`.
+pub fn parse_key_combo(spec: str) -> Option<KeyCombo> {
+    let norm = ascii_lower_str(spec.trim())
+    if norm.len() == 0 {
+        return .None
+    }
+    let parts = norm.split("+")
+    let mods: u8 = 0
+    let key_code: Option<u32> = .None
+    for raw_part in parts {
+        let p = raw_part.trim()
+        if p.len() == 0 {
+            continue
+        }
+        if p == "alt" || p == "mod1" || p == "meta" {
+            mods = mods | terminal.MOD_ALT
+        } else if p == "ctrl" || p == "control" {
+            mods = mods | terminal.MOD_CTRL
+        } else if p == "shift" {
+            mods = mods | terminal.MOD_SHIFT
+        } else if p == "super" || p == "mod4" {
+            mods = mods | terminal.MOD_SUPER
+        } else if p == "enter" || p == "return" {
+            key_code = .Some(terminal.KEY_ENTER)
+        } else if p == "space" {
+            key_code = .Some(' ')
+        } else if p == "tab" {
+            key_code = .Some(terminal.KEY_TAB)
+        } else if p == "esc" || p == "escape" {
+            key_code = .Some(terminal.KEY_ESCAPE)
+        } else if p == "backspace" || p == "bs" {
+            key_code = .Some(terminal.KEY_BACKSPACE)
+        } else if p == "up" {
+            key_code = .Some(terminal.KEY_UP)
+        } else if p == "down" {
+            key_code = .Some(terminal.KEY_DOWN)
+        } else if p == "left" {
+            key_code = .Some(terminal.KEY_LEFT)
+        } else if p == "right" {
+            key_code = .Some(terminal.KEY_RIGHT)
+        } else if p == "pgup" || p == "pageup" {
+            key_code = .Some(terminal.KEY_PAGE_UP)
+        } else if p == "pgdn" || p == "pagedown" {
+            key_code = .Some(terminal.KEY_PAGE_DOWN)
+        } else if p == "home" {
+            key_code = .Some(terminal.KEY_HOME)
+        } else if p == "end" {
+            key_code = .Some(terminal.KEY_END)
+        } else if p == "del" || p == "delete" {
+            key_code = .Some(terminal.KEY_DELETE)
+        } else if p.starts_with("f") && p.len() >= 2 && p.len() <= 3 {
+            let num_s: view str = p[1..]
+            let n = std.num.parse_u64(num_s) ?? 0
+            if n >= 1 && n <= 12 {
+                key_code = .Some(terminal.KEY_F1 + (n - 1).to_u32())
+            } else {
+                return .None
+            }
+        } else if p.len() == 1 {
+            key_code = .Some(p.byte(0).to_u32())
+        } else {
+            return .None
+        }
+    }
+    match key_code {
+        .Some(code) => .Some(KeyCombo { code, mods })
+        .None => .None
+    }
+}
+
+/// Checks whether a terminal key event matches a parsed `KeyCombo`.
+pub fn key_combo_matches(combo: KeyCombo, code: u32, mods: u8, us_key: Option<u32>) -> bool {
+    let ev_code = match us_key {
+        .Some(u) if u >= 32 && u < 127 => ascii_lower_cp(u)
+        _ => ascii_lower_cp(code)
+    }
+    if ev_code != combo.code {
+        return false
+    }
+    let relevant: u8 = terminal.MOD_ALT | terminal.MOD_CTRL | terminal.MOD_SHIFT | terminal.MOD_SUPER
+    let mut_mods = mods & relevant
+    // Legacy terminals send Alt+Shift+A as uppercase 'A' with MOD_ALT (sometimes without MOD_SHIFT).
+    let effective_mods = if code >= 'A' && code <= 'Z' {
+        mut_mods | terminal.MOD_SHIFT
+    } else {
+        mut_mods
+    }
+    effective_mods == (combo.mods & relevant)
+}
+
+const LUA_PRELUDE: str = """
+__bspmux_binds = {}
+__bspmux_shell = nil
+function bind(combo, cmd, opts)
+    opts = opts or {}
+    __bspmux_binds[#__bspmux_binds + 1] = {
+        combo = combo,
+        cmd = cmd,
+        mode = opts.mode or "split",
+        stay = opts.stay == true,
+        cwd = opts.cwd or "",
+        label = opts.label or ""
+    }
+end
+function set_shell(path)
+    __bspmux_shell = path
+end
+"""
+
+priv fn extract_string_array(val: lua.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    match val {
+        .Table(entries) => {
+            // Collect 1-based integer keyed entries in ascending order.
+            let max_i: i64 = 0
+            for e in entries {
+                if e.key.as_i64() is .Some(k) && k > max_i {
+                    max_i = k
+                }
+            }
+            let idx: i64 = 1
+            while idx <= max_i {
+                for e in entries {
+                    if e.key.as_i64() == .Some(idx) {
+                        if e.value.to_str() is .Some(s) {
+                            out.push(move s)
+                        }
+                    }
+                }
+                idx += 1
+            }
+        }
+        _ => ()
+    }
+    out
+}
+
+priv fn decode_bind_entry(v: lua.Value) -> Option<UserBind> {
+    let combo_str = match v.get_view("combo") {
+        .Some(cv) => cv.to_str() ?? ""
+        .None => ""
+    }
+    let .Some(combo) = parse_key_combo(combo_str) else {
+        return .None
+    }
+    let cmd_str = ""
+    let argv: Vec<str> = []
+    match v.get_view("cmd") {
+        .Some(cmd_v) => {
+            if cmd_v.to_str() is .Some(s) {
+                cmd_str = move s
+            } else {
+                argv = extract_string_array(cmd_v.clone())
+                if argv.len() > 0 {
+                    cmd_str = std.text.join(argv, " ")
+                }
+            }
+        }
+        .None => return .None
+    }
+    if cmd_str.len() == 0 && argv.len() == 0 {
+        return .None
+    }
+    let mode_s = match v.get_view("mode") {
+        .Some(mv) => mv.to_str() ?? "split"
+        .None => "split"
+    }
+    let mode = if ascii_lower_str(mode_s) == "popup" {
+        SpawnMode.Popup
+    } else {
+        SpawnMode.Split
+    }
+    let stay = match v.get_view("stay") {
+        .Some(sv) => sv.as_bool() ?? false
+        .None => false
+    }
+    let cwd = match v.get_view("cwd") {
+        .Some(cv) => cv.to_str() ?? ""
+        .None => ""
+    }
+    let label = match v.get_view("label") {
+        .Some(lv) => lv.to_str() ?? ""
+        .None => ""
+    }
+    let final_label = if label.len() > 0 { label } else { cmd_str.clone() }
+    .Some(UserBind {
+        combo_str,
+        combo,
+        cmd_str,
+        argv,
+        mode,
+        stay,
+        cwd,
+        label: final_label,
+    })
+}
+
+/// Evaluates Lua config source into a `Config` using Blood's built-in `pkg/lua` VM.
+pub fn eval_lua_config(src: str) -> Config {
+    let vm = match try lua.Vm.new() {
+        .Ok(v) => move v
+        .Err(e) => return Config { binds: [], shell: .None, error: .Some("lua init: ${e.message}") }
+    }
+    let _ = match try vm.eval(LUA_PRELUDE) {
+        .Ok(v) => move v
+        .Err(e) => return Config { binds: [], shell: .None, error: .Some("lua prelude: ${e.message}") }
+    }
+    let _ = match try vm.eval(src) {
+        .Ok(v) => move v
+        .Err(e) => return Config { binds: [], shell: .None, error: .Some("init.lua: ${e.message}") }
+    }
+    let binds: Vec<UserBind> = []
+    if (try vm.get_global("__bspmux_binds")).ok() is .Some(bv) {
+        match bv {
+            .Table(entries) => {
+                let max_i: i64 = 0
+                for e in entries {
+                    if e.key.as_i64() is .Some(k) && k > max_i {
+                        max_i = k
+                    }
+                }
+                let idx: i64 = 1
+                while idx <= max_i {
+                    for e in entries {
+                        if e.key.as_i64() == .Some(idx) {
+                            if decode_bind_entry(e.value) is .Some(ub) {
+                                binds.push(move ub)
+                            }
+                        }
+                    }
+                    idx += 1
+                }
+            }
+            _ => ()
+        }
+    }
+    let shell: Option<str> = match (try vm.get_global("__bspmux_shell")).ok() {
+        .Some(sv) => {
+            if sv.to_str() is .Some(s) && s.len() > 0 { .Some(move s) } else { .None }
+        }
+        .None => .None
+    }
+    Config { binds, shell, error: .None }
+}
+
+/// Loads `~/.config/bspmux/init.lua` if it exists; missing file returns clean defaults.
+pub fn load_config_from(path: str) -> Config needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) {
+        return Config.default()
+    }
+    let src = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => return Config { binds: [], shell: .None, error: .Some("read init.lua: $kind") }
+        std.Malformed { .. } => return Config { binds: [], shell: .None, error: .Some("read init.lua: invalid UTF-8") }
+    }
+    eval_lua_config(src)
+}

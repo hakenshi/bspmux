@@ -1,0 +1,86 @@
+namespace bspmux
+
+test "parse_proc_stat_tpgid handles spaces and parens in comm" {
+    let stat = "1234 (fish (main) shell) S 100 1234 1234 34816 5678 4194304 0"
+    assert parse_proc_stat_tpgid(stat) == .Some(5678u32)
+    assert parse_proc_stat_tpgid("bad") == .None
+}
+
+test "parse_proc_cmdline splits NUL-separated argv" {
+    let raw: Vec<u8> = b"nvim\x00main.blood\x00-u\x00NONE\x00"
+    let args = parse_proc_cmdline(raw)
+    assert args.len() == 4
+    assert args[0] == "nvim"
+    assert args[1] == "main.blood"
+    assert args[2] == "-u"
+    assert args[3] == "NONE"
+}
+
+test "shorten_home replaces home prefix cleanly" {
+    assert shorten_home("/home/user/projects/bspmux", "/home/user") == "~/projects/bspmux"
+    assert shorten_home("/home/user", "/home/user") == "~"
+    assert shorten_home("/home/user2/foo", "/home/user") == "/home/user2/foo"
+    assert path_basename("/home/user/projects/bspmux/") == "bspmux"
+}
+
+test "next_numbered_session_name picks lowest free index" {
+    let a: Vec<str> = []
+    assert next_numbered_session_name(a) == "0"
+    let b: Vec<str> = ["0", "work", "2"]
+    assert next_numbered_session_name(b) == "1"
+    let c: Vec<str> = ["0", "1", "2"]
+    assert next_numbered_session_name(c) == "3"
+}
+
+test "session_name validation rejects traversal and empty names" {
+    assert is_valid_session_name("0")
+    assert is_valid_session_name("work-api_1")
+    assert !is_valid_session_name("")
+    assert !is_valid_session_name("..")
+    assert !is_valid_session_name("a/b")
+    assert !is_valid_session_name(" leading")
+}
+
+test "atomic session save and load roundtrip with MemFs" {
+    provide { std.sys.MemFs } {
+        let base = "/data/bspmux"
+        let t = BspTree.single(1)
+        let area = Rect { x: 0, y: 0, w: 121, h: 40 }
+        assert t.auto_split(1, 2, area)
+        let saved_tree = tree_to_saved(t)
+
+        let ws = SavedWorkspace {
+            number: 1,
+            name: "code",
+            root: "/home/lonely/Programming/projects/bspmux",
+            focused_pane: 2,
+            zoomed: false,
+            tree_root: saved_tree.0,
+            nodes: saved_tree.1,
+            panes: [
+                SavedPane { id: 1, cwd: "/home/lonely/Programming/projects/bspmux", cmdline: [], title: "fish" },
+                SavedPane { id: 2, cwd: "/home/lonely/Programming/projects/bspmux", cmdline: ["nvim", "src/bsp.blood"], title: "nvim" },
+            ],
+        }
+        let sess = SavedSession {
+            name: "0",
+            active_workspace: 1,
+            workspaces: [move ws],
+        }
+        save_session(base, sess)?
+        save_index(base, SavedIndex { active_session: "0", sessions: ["0"] })?
+
+        let loaded = load_session(base, "0")
+        assert loaded is .Some(_)
+        let .Some(got) = loaded else { assert false }
+        assert got.name == "0"
+        assert got.workspaces.len() == 1
+        assert got.workspaces[0].root == "/home/lonely/Programming/projects/bspmux"
+        assert got.workspaces[0].panes[1].cmdline.len() == 2
+        assert got.workspaces[0].panes[1].cmdline[0] == "nvim"
+
+        let restored_tree = tree_from_saved(got.workspaces[0].tree_root, got.workspaces[0].nodes)
+        assert restored_tree.pane_count() == 2
+        assert list_saved_sessions(base) == ["0"]
+    }
+}

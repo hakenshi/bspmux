@@ -1,0 +1,383 @@
+namespace bspmux
+
+const VERSION: str = "0.1.0"
+
+priv fn print_help() needs { std.sys.Stdio } {
+    let msg = """
+bspmux ${VERSION} — lean BSP tiling terminal multiplexer in Blood
+
+Usage:
+  bspmux [SESSION]       Resume last active session (or open/create SESSION)
+  bspmux list            List saved sessions
+  bspmux --help          Show this help
+  bspmux --version       Show version
+
+Zero-Leader Controls:
+  Alt+Enter              Auto-split focused pane (longest visual axis)
+  Alt+q                  Close focused pane (or popup)
+  Alt+h / j / k / l      Move focus left / down / up / right
+  Alt+Shift+h/j/k/l      Swap focused pane with neighbor
+  Alt+Ctrl+h/j/k/l       Resize split ratio
+  Alt+f                  Toggle zoom/fullscreen on focused pane
+  Alt+1..9               Switch to (or create) workspace 1..9
+  Alt+Shift+1..9         Move focused pane to workspace 1..9
+  Alt+Space              Open Command Palette (fuzzy search)
+  Alt+s                  Open Session Switcher
+  Alt+r                  Rename current workspace
+  Alt+d                  Set / edit workspace root directory
+  Alt+PgUp / PgDn        Scroll pane history
+  Mouse click / drag     Focus pane / resize divider / scrollback
+
+Lua Config (~/.config/bspmux/init.lua):
+  bind("alt+g", "lazygit", { mode = "popup" })
+  bind("alt+n", "nvim")
+  set_shell("/usr/bin/fish")
+"""
+    let _ = try std.sys.Stdio.write_out(msg)
+}
+
+pub fn main() -> u8 needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.sys.Poll,
+} {
+    provide { pty.PtySys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        run_main()
+    }
+}
+
+priv fn run_main() -> u8 needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.sys.Poll,
+    pty.PtySys,
+    terminal.HostSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    let args = std.os.args()
+    let target_session_arg: Option<str> = .None
+    if args.len() > 0 {
+        let a0 = args[0]
+        if a0 == "-h" || a0 == "--help" {
+            print_help()
+            return 0
+        }
+        if a0 == "-V" || a0 == "--version" {
+            let _ = try std.sys.Stdio.write_out("bspmux ${VERSION}\n")
+            return 0
+        }
+        if a0 == "list" || a0 == "ls" {
+            let dir = data_dir()
+            let idx = load_index(dir)
+            let names = list_saved_sessions(dir)
+            if names.len() == 0 {
+                let _ = try std.sys.Stdio.write_out("no saved sessions\n")
+            } else {
+                for n in names {
+                    let mark = if n == idx.active_session { "*" } else { " " }
+                    let _ = try std.sys.Stdio.write_out("${mark} ${n}\n")
+                }
+            }
+            return 0
+        }
+        if is_valid_session_name(a0) {
+            target_session_arg = .Some(a0.clone())
+        } else {
+            std.sys.Stdio.eprintln("bspmux: invalid session name '${a0}'")
+            return 2
+        }
+    }
+
+    let cfg_path = config_path()
+    let cfg = load_config_from(cfg_path)
+    let home = std.sys.Env.var("HOME") ?? "."
+    let ddir = data_dir()
+    let sh = default_shell(cfg)
+    let host_name = read_hostname()
+    let launch_cwd = std.sys.Fs.read_link("/proc/self/cwd") ?? (std.sys.Env.var("PWD") ?? home.clone())
+
+    let host = terminal.Host.open_options(terminal.HostOptions {
+        mouse: true,
+        kitty: true,
+        probes: true,
+    })
+    if !host.is_tty() {
+        let _ = host.close()
+        std.sys.Stdio.eprintln("bspmux: requires an interactive terminal (TTY)")
+        return 1
+    }
+
+    let ws = host.size()
+    let cols_u16 = if ws.ws_col > 0 { ws.ws_col } else { 80u16 }
+    let rows_u16 = if ws.ws_row > 0 { ws.ws_row } else { 24u16 }
+    let caps = terminal.caps_from_env()
+    let screen = terminal.Screen.from_caps(caps, .Dark, cols_u16, rows_u16)
+
+    let poller = match try std.sys.Poll.open() {
+        .Ok(p) => move p
+        .Err(e) => {
+            let _ = host.close()
+            std.sys.Stdio.eprintln("bspmux: failed to open poller: ${e.kind}")
+            return 1
+        }
+    }
+    let _ = try std.sys.Poll.register(
+        mut poller,
+        0,
+        std.sys.Token { raw: 0 },
+        std.sys.Interest.of(.Readable),
+    )
+
+    let now_ns = std.sys.Clock.now()
+    let init_toast = match cfg.error {
+        .Some(err) => err.clone()
+        .None => ""
+    }
+    let init_toast_until = if init_toast.len() > 0 { now_ns + 5_000_000_000 } else { 0 }
+
+    let app = App {
+        sessions: [],
+        active_session_idx: 0,
+        panes: std.Vec.new_linear<Pane>(),
+        dying_panes: std.Vec.new_linear<Pane>(),
+        next_pane_id: 1,
+        popup_pane_id: .None,
+        popup_label: "",
+        popup_bind_idx: .None,
+        overlay: Overlay.None,
+        dragging_divider: .None,
+        config: move cfg,
+        data_dir: ddir,
+        config_path: cfg_path,
+        home,
+        hostname: host_name,
+        shell: sh,
+        cols: cols_u16.to_u64(),
+        rows: rows_u16.to_u64(),
+        running: true,
+        needs_render: true,
+        save_due_ns: 0,
+        last_proc_ns: now_ns,
+        last_clock_ns: now_ns,
+        clock_text: format_local_clock(),
+        toast: move init_toast,
+        toast_until_ns: init_toast_until,
+        last_cursor_shape: terminal.CursorShape.Default,
+    }
+
+    let initial_session = match target_session_arg {
+        .Some(name) => name
+        .None => {
+            let idx = load_index(app.data_dir)
+            if is_valid_session_name(idx.active_session) { idx.active_session } else { "0" }
+        }
+    }
+
+    match try app.restore_or_create_session(mut poller, initial_session, launch_cwd) {
+        .Ok(idx) => {
+            app.active_session_idx = idx
+            app.sync_active_layout_sizes()
+            app.save_now()
+        }
+        .Err(e) => {
+            app.shutdown(mut poller)
+            let _ = try std.sys.Poll.close(mut poller)
+            let _ = host.close()
+            std.sys.Stdio.eprintln("bspmux: failed to spawn initial shell: ${e.kind}")
+            return 1
+        }
+    }
+
+    let poll_events: Vec<std.sys.PollEvent> = Vec.with_capacity(64)
+    let in_buf: [u8; 4096] = [0u8; 4096]
+    let pty_rx = std.bytes.Bytes.with_capacity(8192)
+    let osc52_queue: Vec<std.bytes.Bytes> = []
+    let rev: u64 = 1
+
+    // Initial draw
+    app.render(mut screen, mut host, now_ns, rev)
+
+    while app.running {
+        let now_before = std.sys.Clock.now()
+        let due = screen.wait_deadline(now_before + 50_000_000)
+        let wait_ns = if due > now_before { due - now_before } else { 1_000_000 }
+        let _ = try std.sys.Poll.wait(mut poller, mut poll_events, .Some(wait_ns))
+        let tick_ns = std.sys.Clock.now()
+
+        // 1. Drain stdin & synthesized host events (SIGWINCH resize, focus, paste, keys, mouse).
+        let read_any_stdin = false
+        loop {
+            let deadline = host.now() + 1
+            let n = host.read(deadline, mut in_buf)
+            if n < 0 {
+                app.running = false
+                break
+            }
+            if n == 0 {
+                break
+            }
+            read_any_stdin = true
+            let slice = in_buf[0..n.to_u64()]
+            screen.keys_from_host(host)
+            loop {
+                let ev = screen.read_event_at(slice, tick_ns)
+                match ev {
+                    .None => break
+                    .Resize { cols, rows, .. } => {
+                        let c = if cols > 0 { cols.to_u16() } else { 80u16 }
+                        let r = if rows > 0 { rows.to_u16() } else { 24u16 }
+                        app.cols = c.to_u64()
+                        app.rows = r.to_u64()
+                        screen.fit(c, r)
+                        app.sync_active_layout_sizes()
+                        app.schedule_debounced_save(tick_ns)
+                        app.needs_render = true
+                    }
+                    .Key { code, mods, kind, key, us_key } => {
+                        app.handle_key_event(mut poller, code, mods, kind, key, us_key, tick_ns)
+                    }
+                    .Mouse { kind, button, col, row, mods, .. } => {
+                        app.handle_mouse_event(mut poller, kind, button, col, row, mods, tick_ns)
+                    }
+                    .Paste { span } => {
+                        let start = span.off.to_u64()
+                        let end = start + span.len.to_u64()
+                        if end <= slice.len() {
+                            let pasted = std.text.from_utf8_lossy(slice[start..end])
+                            if app.overlay is .None {
+                                if app.focused_pane_id() is .Some(pid) {
+                                    if app.find_pane_idx(pid) is .Some(pi) {
+                                        app.panes[pi].send_paste(pasted)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .Focus { gained } => {
+                        if app.focused_pane_id() is .Some(pid) {
+                            if app.find_pane_idx(pid) is .Some(pi) {
+                                app.panes[pi].send_focus(gained)
+                            }
+                        }
+                    }
+                    other => {
+                        let _ = screen.caps.apply_event(other)
+                    }
+                }
+            }
+            if !app.running {
+                break
+            }
+        }
+
+        // Flush any pending lone-ESC timeout cleanly (critical for Neovim on legacy terminals!).
+        if !read_any_stdin && app.running {
+            let empty_in: [u8; 0] = []
+            screen.keys_from_start()
+            loop {
+                let ev = screen.read_event_at(empty_in, tick_ns)
+                match ev {
+                    .None => break
+                    .Key { code, mods, kind, key, us_key } => {
+                        app.handle_key_event(mut poller, code, mods, kind, key, us_key, tick_ns)
+                    }
+                    _ => ()
+                }
+            }
+        }
+
+        if !app.running {
+            break
+        }
+
+        // 2. Drain ready PTYs.
+        for pe in poll_events {
+            if pe.token.raw == 0 {
+                continue
+            }
+            if app.find_pane_idx(pe.token.raw) is .Some(pi) {
+                if app.panes[pi].drain_output(mut pty_rx, mut osc52_queue) {
+                    app.needs_render = true
+                }
+            }
+        }
+
+        // Forward any OSC 52 clipboard updates straight to the outer terminal!
+        if osc52_queue.len() > 0 {
+            for seq in osc52_queue {
+                let _ = host.write(seq)
+            }
+            osc52_queue.clear()
+        }
+
+        // 3. Reap exited child PTYs & non-blockingly finish dying panes.
+        app.reap_exited_panes(mut poller)
+        app.poll_dying_panes()
+        if !app.running {
+            break
+        }
+
+        // Also check outer TTY winsize directly (handles SIGWINCH racing with Poll.wait in tiling WMs).
+        let live_ws = host.size()
+        if live_ws.ws_col > 0 && live_ws.ws_row > 0 {
+            let lc = live_ws.ws_col.to_u64()
+            let lr = live_ws.ws_row.to_u64()
+            if lc != app.cols || lr != app.rows {
+                app.cols = lc
+                app.rows = lr
+                screen.fit(live_ws.ws_col, live_ws.ws_row)
+                app.sync_active_layout_sizes()
+                app.schedule_debounced_save(tick_ns)
+                app.needs_render = true
+            }
+        }
+
+        // 4. Periodic tasks: debounced save (150ms), /proc title/cwd refresh (500ms), clock (1s).
+        if app.save_due_ns > 0 && tick_ns >= app.save_due_ns {
+            app.save_now()
+        }
+        if tick_ns >= app.last_proc_ns + 500_000_000 {
+            app.last_proc_ns = tick_ns
+            if app.active_ws_idx() is .Some(wi) {
+                let fp = app.sessions[app.active_session_idx].workspaces[wi].focused_pane
+                if app.find_pane_idx(fp) is .Some(pi) {
+                    let old_comm = app.panes[pi].comm.clone()
+                    let _ = app.panes[pi].refresh_proc()
+                    if app.panes[pi].comm != old_comm {
+                        app.needs_render = true
+                    }
+                }
+            }
+        }
+        if tick_ns >= app.last_clock_ns + 1_000_000_000 {
+            app.last_clock_ns = tick_ns
+            let next_clk = format_local_clock()
+            if next_clk != app.clock_text {
+                app.clock_text = move next_clk
+                app.needs_render = true
+            }
+            if app.toast.len() > 0 && tick_ns >= app.toast_until_ns {
+                app.toast = ""
+                app.needs_render = true
+            }
+        }
+
+        // 5. Render if dirty!
+        if app.needs_render {
+            rev += 1
+            app.render(mut screen, mut host, tick_ns, rev)
+        }
+    }
+
+    // Save final state of all live sessions before teardown.
+    app.save_now()
+    app.shutdown(mut poller)
+    let _ = try std.sys.Poll.close(mut poller)
+    let _ = host.close()
+    0
+}

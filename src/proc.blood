@@ -1,0 +1,150 @@
+namespace bspmux
+
+pub struct ProcInfo {
+    pub cwd: str
+    pub comm: str
+    pub cmdline: Vec<str>
+    pub fg_pid: u32
+    pub is_shell: bool
+}
+
+/// Parses `tpgid` (foreground process group leader PID) from `/proc/<pid>/stat`.
+/// Field 2 `(comm)` may contain spaces and parentheses, so scan from the last `)`.
+pub fn parse_proc_stat_tpgid(stat: str) -> Option<u32> {
+    let last_rparen: Option<u64> = .None
+    for i in 0..stat.len() {
+        if stat.byte(i) == ')' {
+            last_rparen = .Some(i)
+        }
+    }
+    let .Some(rp) = last_rparen else {
+        return .None
+    }
+    if rp + 2 >= stat.len() {
+        return .None
+    }
+    let tail: view str = stat[rp + 2..]
+    // After ") ": [0]=state, [1]=ppid, [2]=pgrp, [3]=session, [4]=tty_nr, [5]=tpgid
+    let field_idx: u64 = 0
+    let start: u64 = 0
+    for i in 0..=tail.len() {
+        let is_sep = i == tail.len() || tail.byte(i) == ' ' || tail.byte(i) == '\n'
+        if is_sep {
+            if i > start {
+                if field_idx == 5 {
+                    let tok: view str = tail[start..i]
+                    let parsed = std.num.parse_i64(tok) ?? -1
+                    if parsed > 0 && parsed <= 2_147_483_647 {
+                        return .Some(parsed.to_u32())
+                    }
+                    return .None
+                }
+                field_idx += 1
+            }
+            start = i + 1
+        }
+    }
+    .None
+}
+
+/// Splits NUL-delimited `/proc/<pid>/cmdline` bytes into argv strings.
+pub fn parse_proc_cmdline(raw: [u8]) -> Vec<str> {
+    let args: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..=raw.len() {
+        let at_end = i == raw.len()
+        let is_nul = if at_end { true } else { raw[i] == 0 }
+        if is_nul {
+            if i > start {
+                args.push(std.text.from_utf8_lossy(raw[start..i]))
+            }
+            start = i + 1
+        }
+    }
+    args
+}
+
+/// Inspects `/proc/<shell_pid>` and its foreground process group leader on Linux.
+pub fn inspect_proc(shell_pid: u32, fallback_cwd: str) -> ProcInfo needs { std.sys.Fs } {
+    let fg_pid = shell_pid
+    if shell_pid > 0 {
+        let stat_path = "/proc/${shell_pid}/stat"
+        let stat_txt = std.sys.Fs.read_text(stat_path) ?? ""
+        if parse_proc_stat_tpgid(stat_txt) is .Some(tpgid) {
+            if tpgid > 0 && (std.sys.Fs.exists("/proc/${tpgid}/cwd") ?? false) {
+                fg_pid = tpgid
+            }
+        }
+    }
+    let is_shell = fg_pid == shell_pid
+
+    let cwd = if fg_pid > 0 {
+        let link = std.sys.Fs.read_link("/proc/${fg_pid}/cwd") ?? ""
+        if link.len() > 0 {
+            link
+        } else {
+            let s_link = std.sys.Fs.read_link("/proc/${shell_pid}/cwd") ?? ""
+            if s_link.len() > 0 { s_link } else { fallback_cwd.clone() }
+        }
+    } else {
+        fallback_cwd.clone()
+    }
+
+    let comm = if fg_pid > 0 {
+        let raw_comm = std.sys.Fs.read_text("/proc/${fg_pid}/comm") ?? ""
+        raw_comm.trim()
+    } else {
+        ""
+    }
+
+    let cmdline: Vec<str> = if fg_pid > 0 && !is_shell {
+        let raw_cmd = std.sys.Fs.read("/proc/${fg_pid}/cmdline") ?? []
+        parse_proc_cmdline(raw_cmd)
+    } else {
+        []
+    }
+
+    ProcInfo { cwd, comm, cmdline, fg_pid, is_shell }
+}
+
+pub fn read_hostname() -> str needs { std.sys.Fs } {
+    let h = (std.sys.Fs.read_text("/etc/hostname") ?? "").trim()
+    if h.len() > 0 { h } else { "localhost" }
+}
+
+pub fn shorten_home(path: str, home: str) -> str {
+    if home.len() > 0 && path == home {
+        return "~"
+    }
+    if home.len() > 0 && path.starts_with(home) && path.len() > home.len() && path.byte(home.len()) == '/' {
+        let rest: view str = path[home.len()..]
+        return "~${rest}"
+    }
+    path.clone()
+}
+
+pub fn path_basename(path: str) -> str {
+    let trimmed = if path.len() > 1 && path.ends_with("/") {
+        let t: view str = path[..path.len() - 1]
+        t.to_owned()
+    } else {
+        path.clone()
+    }
+    let last_slash: Option<u64> = .None
+    for i in 0..trimmed.len() {
+        if trimmed.byte(i) == '/' {
+            last_slash = .Some(i)
+        }
+    }
+    match last_slash {
+        .Some(idx) => {
+            if idx + 1 < trimmed.len() {
+                let b: view str = trimmed[idx + 1..]
+                b.to_owned()
+            } else {
+                trimmed
+            }
+        }
+        .None => trimmed
+    }
+}
