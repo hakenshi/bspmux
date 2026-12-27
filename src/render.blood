@@ -1,6 +1,6 @@
 namespace bspmux
 
-// Palette & UI Colors (Spartan bspmux + OpenCode-style dark modal)
+// Palette & UI Colors (Spartan bspmux dark theme)
 pub fn color_border_dim() -> terminal.Color { terminal.rgb(66, 71, 84) }
 pub fn color_border_active() -> terminal.Color { terminal.rgb(80, 220, 120) }
 pub fn color_bar_bg() -> terminal.Color { terminal.rgb(18, 20, 26) }
@@ -393,7 +393,7 @@ priv enum PaletteRow {
     Spacer
 }
 
-/// Draws the borderless OpenCode-style centered floating Command Palette or Session Switcher.
+/// Draws the borderless centered floating Command Palette or Session Switcher.
 /// Groups items under clean section headers with generous padding and zero wireframe clutter.
 pub fn draw_palette_modal(
     mut g: terminal.Grid,

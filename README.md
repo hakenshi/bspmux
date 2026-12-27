@@ -30,7 +30,7 @@
 - **Zero Leader Key.** Every navigation, split, resize, and workspace action is a direct `Alt` chord or mouse gesture.
 - **Auto-Tiling BSP Tree.** Press `Alt+Enter` and the focused pane splits automatically along its longest visual axis (accounting for ~2:1 terminal cell aspect ratio).
 - **100% Focused on Workspace & Session UX.**
-  - **OpenCode-style Command Palette (`Alt+Space`):** fuzzy-search sessions, workspaces, pane actions, and custom Lua binds — no `:command-prompt` ever.
+  - **Fuzzy Command Palette (`Alt+Space`):** search sessions, workspaces, pane actions, and custom Lua binds — no `:command-prompt` ever.
   - **Instant Session Switcher (`Alt+s`):** sessions default to `0..n` (renameable anytime), stay live in memory while `bspmux` runs, and restore automatically when you launch `bspmux` from anywhere.
   - **Workspace Root (`Alt+d`):** pin a root directory per workspace so new panes open where you actually work — or leave it unset to inherit the focused pane's live `/proc/<PID>/cwd`.
 - **Native Event-Driven Atomic Persistence.** Every layout change writes atomically to `~/.local/share/bspmux/sessions/` (debounced 150 ms on resize), inspecting `/proc/<PID>/cwd` and `/proc/<PID>/cmdline` on Linux. No plugins required.
@@ -42,7 +42,7 @@
 
 ## Screenshots
 
-| BSP Auto-Tiling &amp; Status Bar | OpenCode-style Command Palette (`Alt+Space`) |
+| BSP Auto-Tiling &amp; Status Bar | Fuzzy Command Palette (`Alt+Space`) |
 |---|---|
 | ![bspmux 3-pane BSP tiling](docs/screenshot-tiling.png) | ![bspmux Command Palette](docs/screenshot-palette.png) |
 
@@ -186,7 +186,7 @@ bspmux/
 │   ├── proc.blood         # Linux /proc/<pid> foreground tpgid, cwd, comm & cmdline reader
 │   ├── session.blood      # Atomic JSON session/workspace persistence & auto-restore
 │   ├── config.blood       # Embedded Lua VM (pkg/lua) for Hyprland-style bind() config
-│   ├── palette.blood      # OpenCode-style Command Palette, Session Switcher & fuzzy ranker
+│   ├── palette.blood      # Fuzzy Command Palette, Session Switcher & inline prompts
 │   ├── render.blood       # Diff-encoded TUI compositor, green active junctions & status bar
 │   ├── app.blood          # Multi-session state machine & non-blocking pane teardown
 │   └── *_tests.blood      # Unit tests for BSP, /proc, MemFs persistence, Lua & renderer

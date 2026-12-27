@@ -1338,7 +1338,7 @@ pub fn App.handle_key_event(
     let lc = ascii_lower_cp(code)
 
     if is_press && has_alt && !has_ctrl {
-        // Alt+Space -> OpenCode-style Command Palette
+        // Alt+Space -> Fuzzy Command Palette
         if code == ' ' && !has_shift {
             app.overlay = Overlay.Palette { query: "", selected: 0, sessions_only: false }
             app.needs_render = true
@@ -1756,7 +1756,7 @@ pub fn App.render(
         hostname: app.hostname.clone(),
     })
 
-    // OpenCode-style overlay modal
+    // Overlay modal (Command Palette / Session Switcher / Prompt)
     match app.overlay {
         .None => ()
         .Palette { query, selected, sessions_only } => {
