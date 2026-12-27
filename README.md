@@ -136,9 +136,9 @@ Works with **zero configuration** out of the box — and when you want full exte
 
 > **Full reference &amp; examples:** read [**`docs/lua-api.md`**](docs/lua-api.md) for every theme key, bar module, UI option, event hook, context field, and imperative action.
 
-![bspmux live Lua UI customization showcase rendered with Bloodshot](docs/ui-showcase.gif)
+![bspmux real live Lua UI customization capture](docs/ui-showcase.gif)
 
-<sub>UI customization showcase rendered with <a href="https://github.com/anomalyco/bloodshot">Bloodshot</a>: zero-config BSP → modular top 3-slot bar with clickable Lua pills &amp; heavy dividers → golden-ratio Fibonacci spiral with double dividers &amp; floating HUD widget → top-aligned rounded Command Palette.</sub>
+<sub>Real live capture of <code>bspmux</code> hot-reloading <code>init.lua</code> across 6 UI states: zero-config BSP → top 3-slot bar with clickable Lua pills &amp; heavy dividers → 5-pane golden-ratio Fibonacci spiral with double dividers &amp; floating corner HUD → top-aligned rounded Command Palette → rounded floating popup → minimal barless dashed-divider mode with outer gaps.</sub>
 
 ### Customization Example (`~/.config/bspmux/init.lua`)
 
@@ -310,7 +310,7 @@ bspmux/
 └── docs/
     ├── lua-api.md             # Complete Lua configuration & plugin API guide
     ├── demo.gif               # Real live PTY recording of bspmux
-    ├── ui-showcase.gif        # Bloodshot animation: live Lua UI & module customization
+    ├── ui-showcase.gif        # Real live capture: Lua UI, top bar, modules, Fibonacci & barless mode
     ├── screenshot-tiling.png  # Real capture: BSP layout & status bar
     ├── screenshot-palette.png # Real capture: fuzzy Command Palette (`Alt+Space`)
     ├── screenshot-root.png    # Real capture: workspace root prompt (`Alt+d`)
