@@ -12,12 +12,15 @@ pub fn color_session_fg() -> terminal.Color { terminal.rgb(112, 238, 148) }
 pub fn color_root_fg() -> terminal.Color { terminal.rgb(116, 194, 214) }
 pub fn color_warn_fg() -> terminal.Color { terminal.rgb(236, 186, 88) }
 
-pub fn color_modal_bg() -> terminal.Color { terminal.rgb(22, 24, 31) }
-pub fn color_modal_input_bg() -> terminal.Color { terminal.rgb(30, 33, 42) }
-pub fn color_modal_sel_bg() -> terminal.Color { terminal.rgb(38, 46, 62) }
-pub fn color_modal_border() -> terminal.Color { terminal.rgb(74, 82, 102) }
-pub fn color_modal_fg() -> terminal.Color { terminal.rgb(226, 232, 244) }
-pub fn color_modal_muted() -> terminal.Color { terminal.rgb(122, 132, 152) }
+pub fn color_modal_bg() -> terminal.Color { terminal.rgb(24, 26, 33) }
+pub fn color_modal_foot_bg() -> terminal.Color { terminal.rgb(18, 20, 26) }
+pub fn color_modal_shadow() -> terminal.Color { terminal.rgb(10, 11, 15) }
+pub fn color_modal_input_bg() -> terminal.Color { terminal.rgb(32, 35, 45) }
+pub fn color_modal_sel_bg() -> terminal.Color { terminal.rgb(42, 62, 52) }
+pub fn color_modal_border() -> terminal.Color { terminal.rgb(52, 58, 74) }
+pub fn color_modal_fg() -> terminal.Color { terminal.rgb(232, 236, 244) }
+pub fn color_modal_muted() -> terminal.Color { terminal.rgb(118, 126, 146) }
+pub fn color_modal_faint() -> terminal.Color { terminal.rgb(82, 89, 106) }
 
 priv fn vt_color_to_term(c: vt.Color) -> terminal.Color {
     match c {
@@ -328,36 +331,24 @@ pub fn draw_status_bar(mut g: terminal.Grid, info: StatusBarInfo) {
     }
 }
 
-priv fn draw_box_border(
-    mut g: terminal.Grid,
-    r: Rect,
-    border_st: terminal.Style,
-    bg_st: terminal.Style,
-) {
+/// Draws an elevated borderless card surface (OpenCode style) with a subtle bottom/right drop shadow.
+priv fn draw_elevated_card(mut g: terminal.Grid, r: Rect, bg: terminal.Color) {
     if r.w < 2 || r.h < 2 {
         return
     }
-    terminal.fill_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), std.text.Char(' '), bg_st)
-    let tl = std.text.Char(0x256D) // ╭
-    let tr = std.text.Char(0x256E) // ╮
-    let bl = std.text.Char(0x2570) // ╰
-    let br = std.text.Char(0x256F) // ╯
-    let hz = std.text.Char(0x2500) // ─
-    let vt = std.text.Char(0x2502) // │
-
-    terminal.put_char(mut g, r.x, r.y, tl, border_st)
-    terminal.put_char(mut g, r.x + r.w - 1, r.y, tr, border_st)
-    terminal.put_char(mut g, r.x, r.y + r.h - 1, bl, border_st)
-    terminal.put_char(mut g, r.x + r.w - 1, r.y + r.h - 1, br, border_st)
-
-    for dx in 1..(r.w - 1) {
-        terminal.put_char(mut g, r.x + dx, r.y, hz, border_st)
-        terminal.put_char(mut g, r.x + dx, r.y + r.h - 1, hz, border_st)
+    let sh_st = terminal.style_fg_bg(color_modal_faint(), color_modal_shadow())
+    let sp = std.text.Char(' ')
+    // Soft 1-cell drop shadow on right & bottom when within viewport.
+    if r.x + r.w < g.cols && r.y + 1 < g.rows {
+        let sh_h = if r.y + r.h < g.rows { r.h } else { g.rows - (r.y + 1) }
+        terminal.fill_rect(mut g, terminal.rect(r.x + r.w, r.y + 1, 1, sh_h), sp, sh_st)
     }
-    for dy in 1..(r.h - 1) {
-        terminal.put_char(mut g, r.x, r.y + dy, vt, border_st)
-        terminal.put_char(mut g, r.x + r.w - 1, r.y + dy, vt, border_st)
+    if r.y + r.h < g.rows && r.x + 1 < g.cols {
+        let sh_w = if r.x + r.w < g.cols { r.w } else { g.cols - (r.x + 1) }
+        terminal.fill_rect(mut g, terminal.rect(r.x + 1, r.y + r.h, sh_w, 1), sp, sh_st)
     }
+    let bg_st = terminal.style_fg_bg(color_modal_fg(), bg)
+    terminal.fill_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), sp, bg_st)
 }
 
 /// Computes the outer and inner rectangles of a centered popup terminal pane.
@@ -369,34 +360,52 @@ pub fn popup_rects(area: Rect) -> (Rect, Rect) {
     let x = area.x + (area.w - final_w) / 2
     let y = area.y + (area.h - final_h) / 2
     let outer = Rect { x, y, w: final_w, h: final_h }
-    let inner = if final_w >= 4 && final_h >= 4 {
-        Rect { x: x + 1, y: y + 1, w: final_w - 2, h: final_h - 2 }
+    let inner = if final_w >= 6 && final_h >= 5 {
+        Rect { x: x + 2, y: y + 2, w: final_w - 4, h: final_h - 3 }
     } else {
         outer
     }
     (outer, inner)
 }
 
-/// Draws a floating popup pane (for Lua `{ mode = "popup" }` binds).
+/// Draws a sleek elevated floating popup pane (for Lua `{ mode = "popup" }` binds).
 pub fn draw_popup_pane(mut g: terminal.Grid, area: Rect, pane: Pane, label: str) -> Rect {
     let rects = popup_rects(area)
     let outer = rects.0
     let inner = rects.1
-    let bg_st = terminal.style_fg_bg(color_modal_fg(), color_modal_bg())
-    let border_st = terminal.style_fg_bg(color_border_active(), color_modal_bg())
-    let title_st = terminal.style_full(color_session_fg(), color_modal_bg(), terminal.ATTR_BOLD)
+    draw_elevated_card(mut g, outer, color_modal_bg())
 
-    draw_box_border(mut g, outer, border_st, bg_st)
-    if outer.w > 6 {
-        let title_txt = " ${label} "
-        let _ = terminal.put_str_clipped(mut g, outer.x + 2, outer.y, outer.w - 4, title_txt, title_st)
+    if outer.w > 8 && outer.h >= 3 {
+        let bar_st = terminal.style_fg_bg(color_modal_muted(), color_modal_foot_bg())
+        let title_st = terminal.style_full(color_modal_fg(), color_modal_foot_bg(), terminal.ATTR_BOLD)
+        let dot_st = terminal.style_full(color_border_active(), color_modal_foot_bg(), terminal.ATTR_BOLD)
+        terminal.fill_rect(mut g, terminal.rect(outer.x, outer.y, outer.w, 1), std.text.Char(' '), bar_st)
+        let _ = terminal.put_str_clipped(mut g, outer.x + 2, outer.y, 2, "● ", dot_st)
+        let hint = "Alt+q close"
+        let max_t = if outer.w > hint.len() + 8 { outer.w - hint.len() - 8 } else { 4 }
+        let _ = terminal.put_str_fit(mut g, outer.x + 4, outer.y, max_t, label, title_st, .Right)
+        if outer.w > hint.len() + 4 {
+            let _ = terminal.put_str_clipped(mut g, outer.x + outer.w - hint.len() - 2, outer.y, hint.len(), hint, bar_st)
+        }
     }
     blit_pane(mut g, pane, inner)
     inner
 }
 
-/// Draws the OpenCode-style centered floating Command Palette or Session Switcher.
-/// Returns the hardware cursor position `(col, row)` inside the search box.
+priv fn put_seg(mut g: terminal.Grid, x: u64, lim: u64, y: u64, s: str, st: terminal.Style) -> u64 {
+    if x >= lim { return x }
+    terminal.put_str_clipped(mut g, x, y, lim - x, s, st)
+}
+
+@derive(Copy)
+priv enum PaletteRow {
+    Header { item_idx: u64 }
+    Item { filtered_pos: u64, item_idx: u64 }
+    Spacer
+}
+
+/// Draws the borderless OpenCode-style centered floating Command Palette or Session Switcher.
+/// Groups items under clean section headers with generous padding and zero wireframe clutter.
 pub fn draw_palette_modal(
     mut g: terminal.Grid,
     area: Rect,
@@ -406,130 +415,164 @@ pub fn draw_palette_modal(
     items: [PaletteItem],
     filtered: [u64],
 ) -> (u64, u64) {
-    let max_w: u64 = 68
-    let w = if area.w > max_w + 4 { max_w } else if area.w > 8 { area.w - 4 } else { area.w }
-    let max_visible: u64 = if area.h > 14 { 12 } else if area.h > 8 { area.h - 6 } else { 3 }
-    let list_rows = if filtered.len() == 0 {
-        1
-    } else if filtered.len() < max_visible {
-        filtered.len()
-    } else {
-        max_visible
+    // Build visual rows (inserting clean section headers when categories change).
+    let rows_plan: Vec<PaletteRow> = []
+    let sel_visual_row: u64 = 0
+    let last_cat = ""
+    for fi in 0..filtered.len() {
+        let idx = filtered[fi]
+        let cat = items[idx].category
+        if cat != last_cat {
+            if rows_plan.len() > 0 {
+                rows_plan.push(PaletteRow.Spacer)
+            }
+            rows_plan.push(PaletteRow.Header { item_idx: idx })
+            last_cat = cat.clone()
+        }
+        if fi == selected {
+            sel_visual_row = rows_plan.len()
+        }
+        rows_plan.push(PaletteRow.Item { filtered_pos: fi, item_idx: idx })
     }
-    let h = list_rows + 6
-    let final_h = if h > area.h { area.h } else { h }
+
+    let max_w: u64 = 64
+    let w = if area.w > max_w + 6 { max_w } else if area.w > 12 { area.w - 6 } else { area.w }
+    let max_list_h: u64 = if area.h > 18 { 14 } else if area.h > 11 { area.h - 9 } else { 4 }
+    let list_h = if rows_plan.len() == 0 {
+        1
+    } else if rows_plan.len() < max_list_h {
+        rows_plan.len()
+    } else {
+        max_list_h
+    }
+    // Layout: top pad(1) + header(1) + gap(1) + search(1) + gap(1) + list_h + gap(1) + footer(1) = list_h + 7
+    let raw_h = list_h + 7
+    let h = if raw_h > area.h { area.h } else { raw_h }
     let x = area.x + (area.w - w) / 2
-    let y = area.y + (area.h - final_h) / 3
-    let box_r = Rect { x, y, w, h: final_h }
+    let y = area.y + (area.h - h) / 4
+    let box_r = Rect { x, y, w, h }
 
     let bg = color_modal_bg()
     let bg_st = terminal.style_fg_bg(color_modal_fg(), bg)
-    let border_st = terminal.style_fg_bg(color_modal_border(), bg)
     let title_st = terminal.style_full(color_modal_fg(), bg, terminal.ATTR_BOLD)
     let muted_st = terminal.style_fg_bg(color_modal_muted(), bg)
-    let accent_st = terminal.style_full(color_border_active(), bg, terminal.ATTR_BOLD)
+    let faint_st = terminal.style_fg_bg(color_modal_faint(), bg)
+    let sec_st = terminal.style_full(color_border_active(), bg, terminal.ATTR_BOLD)
     let input_st = terminal.style_fg_bg(color_modal_fg(), color_modal_input_bg())
-    let prompt_st = terminal.style_full(color_border_active(), color_modal_input_bg(), terminal.ATTR_BOLD)
+    let ph_st = terminal.style_fg_bg(color_modal_faint(), color_modal_input_bg())
     let sel_bg = color_modal_sel_bg()
     let sel_st = terminal.style_full(color_modal_fg(), sel_bg, terminal.ATTR_BOLD)
     let sel_bar_st = terminal.style_full(color_border_active(), sel_bg, terminal.ATTR_BOLD)
-    let sel_muted_st = terminal.style_fg_bg(color_modal_muted(), sel_bg)
+    let sel_mut_st = terminal.style_fg_bg(color_session_fg(), sel_bg)
+    let foot_st = terminal.style_fg_bg(color_modal_faint(), color_modal_foot_bg())
+    let foot_key_st = terminal.style_fg_bg(color_modal_muted(), color_modal_foot_bg())
 
-    draw_box_border(mut g, box_r, border_st, bg_st)
-    if w < 10 || final_h < 6 {
-        return (x + 1, y + 1)
+    draw_elevated_card(mut g, box_r, bg)
+    if w < 14 || h < 7 {
+        return (x + 2, y + 2)
     }
 
-    // Header row
-    let header = if sessions_only { " Sessions " } else { " Commands " }
-    let _ = terminal.put_str_clipped(mut g, x + 2, y, w - 4, header, title_st)
-    let esc_hint = " esc "
-    if w > header.len() + esc_hint.len() + 6 {
-        let _ = terminal.put_str_clipped(mut g, x + w - esc_hint.len() - 2, y, esc_hint.len(), esc_hint, muted_st)
-    }
+    // Row y+1: Header ("Commands" / "Sessions" + subtle "esc" on right)
+    let hd_y = y + 1
+    let header = if sessions_only { "Sessions" } else { "Commands" }
+    let _ = terminal.put_str_clipped(mut g, x + 3, hd_y, w - 10, header, title_st)
+    let _ = terminal.put_str_clipped(mut g, x + w - 6, hd_y, 3, "esc", faint_st)
 
-    // Search input row (y + 2)
-    let in_y = y + 2
-    let in_w = w - 4
-    terminal.fill_rect(mut g, terminal.rect(x + 2, in_y, in_w, 1), std.text.Char(' '), input_st)
-    let _ = terminal.put_str_clipped(mut g, x + 2, in_y, 2, "> ", prompt_st)
+    // Row y+3: Clean elevated search input bar
+    let in_y = y + 3
+    let in_w = w - 6
+    terminal.fill_rect(mut g, terminal.rect(x + 3, in_y, in_w, 1), std.text.Char(' '), input_st)
     let q_x = x + 4
     let q_max = if in_w > 2 { in_w - 2 } else { 0 }
     let end_x = if query.len() > 0 {
         terminal.put_str_clipped(mut g, q_x, in_y, q_max, query, input_st)
     } else {
-        let ph = if sessions_only { "Filter sessions..." } else { "Search sessions, workspaces, actions..." }
-        let _ = terminal.put_str_clipped(mut g, q_x, in_y, q_max, ph, terminal.style_fg_bg(color_modal_muted(), color_modal_input_bg()))
+        let ph = if sessions_only { "Filter sessions..." } else { "Search..." }
+        let _ = terminal.put_str_clipped(mut g, q_x, in_y, q_max, ph, ph_st)
         q_x
     }
-    let cur_x = if end_x < x + w - 2 { end_x } else { x + w - 2 }
+    let cur_x = if end_x < x + w - 4 { end_x } else { x + w - 4 }
 
-    // Items list (starts at y + 4)
-    let list_y = y + 4
-    let avail_rows = if final_h > 6 { final_h - 6 } else { 1 }
-    if filtered.len() == 0 {
-        let _ = terminal.put_str_clipped(mut g, x + 3, list_y, w - 6, "No matching commands", muted_st)
+    // Rows y+5 .. y+5+avail_rows: Grouped items list
+    let list_y = y + 5
+    let avail_rows = if h > 7 { h - 7 } else { 1 }
+    if rows_plan.len() == 0 {
+        let _ = terminal.put_str_clipped(mut g, x + 3, list_y, w - 6, "No results", muted_st)
     } else {
-        let scroll_top = if selected >= avail_rows { selected - avail_rows + 1 } else { 0 }
+        // Keep the selected row (and its section header when right above) in view.
+        let scroll_top: u64 = if sel_visual_row >= avail_rows {
+            sel_visual_row - avail_rows + 1
+        } else {
+            0
+        }
         for row_i in 0..avail_rows {
-            let fi = scroll_top + row_i
-            if fi >= filtered.len() { break }
-            let item_idx = filtered[fi]
+            let vi = scroll_top + row_i
+            if vi >= rows_plan.len() { break }
             let ry = list_y + row_i
-            let is_sel = fi == selected
-            let row_bg = if is_sel { sel_bg } else { bg }
-            let row_st = if is_sel { sel_st } else { bg_st }
-            let row_mut = if is_sel { sel_muted_st } else { muted_st }
-
-            terminal.fill_rect(mut g, terminal.rect(x + 1, ry, w - 2, 1), std.text.Char(' '), row_st)
-            if is_sel {
-                terminal.put_char(mut g, x + 1, ry, std.text.Char(0x258E), sel_bar_st) // ▎
-            }
-
-            let inner_right = x + w - 2
-            let sc_len = items[item_idx].shortcut.len()
-            let content_right = if sc_len > 0 && inner_right > x + 8 + sc_len {
-                let sc_x = inner_right - sc_len
-                let _ = terminal.put_str_clipped(mut g, sc_x, ry, sc_len, items[item_idx].shortcut, row_mut)
-                sc_x - 2
-            } else {
-                inner_right
-            }
-
-            let cx = x + 3
-            if !sessions_only && cx + 10 < content_right {
-                let cat_st = if is_sel {
-                    terminal.style_fg_bg(color_border_active(), row_bg)
-                } else {
-                    terminal.style_fg_bg(color_root_fg(), row_bg)
+            match rows_plan[vi] {
+                .Spacer => ()
+                .Header { item_idx } => {
+                    let _ = terminal.put_str_clipped(mut g, x + 3, ry, w - 6, items[item_idx].category, sec_st)
                 }
-                let _ = terminal.put_str_clipped(mut g, cx, ry, 10, items[item_idx].category, cat_st)
-                cx += 11
-            }
+                .Item { filtered_pos, item_idx } => {
+                    let is_sel = filtered_pos == selected
+                    let row_st = if is_sel { sel_st } else { bg_st }
+                    let row_mut = if is_sel { sel_mut_st } else { muted_st }
 
-            if cx < content_right {
-                cx = terminal.put_str_fit(mut g, cx, ry, content_right - cx, items[item_idx].title, row_st, .Right)
-            }
-            if items[item_idx].detail.len() > 0 && cx + 8 < content_right {
-                let det = "  ${items[item_idx].detail}"
-                let _ = terminal.put_str_fit(mut g, cx, ry, content_right - cx, det, row_mut, .Right)
+                    if is_sel {
+                        terminal.fill_rect(mut g, terminal.rect(x + 2, ry, w - 4, 1), std.text.Char(' '), sel_st)
+                        terminal.put_char(mut g, x + 2, ry, std.text.Char(0x258E), sel_bar_st) // ▎
+                    }
+
+                    let inner_right = x + w - 3
+                    let sc_len = items[item_idx].shortcut.len()
+                    let content_right = if sc_len > 0 && inner_right > x + 10 + sc_len {
+                        let sc_x = inner_right - sc_len
+                        let _ = terminal.put_str_clipped(mut g, sc_x, ry, sc_len, items[item_idx].shortcut, row_mut)
+                        sc_x - 2
+                    } else {
+                        inner_right
+                    }
+
+                    let cx = x + 4
+                    if cx < content_right {
+                        cx = terminal.put_str_fit(mut g, cx, ry, content_right - cx, items[item_idx].title, row_st, .Right)
+                    }
+                    if items[item_idx].detail.len() > 0 && cx + 6 < content_right {
+                        let det = "  ${items[item_idx].detail}"
+                        let _ = terminal.put_str_fit(mut g, cx, ry, content_right - cx, det, row_mut, .Right)
+                    }
+                }
             }
         }
     }
 
-    // Footer legend (universal glyphs, zero missing-font boxes)
-    let foot_y = y + final_h - 1
-    let footer = if sessions_only {
-        " up/down select  enter switch  ^n new  ^r rename  ^d delete "
+    // Bottom footer strip (distinct subtle surface, zero border lines)
+    let foot_y = y + h - 1
+    terminal.fill_rect(mut g, terminal.rect(x, foot_y, w, 1), std.text.Char(' '), foot_st)
+    let fx = x + 3
+    let flim = x + w - 3
+    if sessions_only {
+        fx = put_seg(mut g, fx, flim, foot_y, "enter", foot_key_st)
+        fx = put_seg(mut g, fx, flim, foot_y, " switch   ", foot_st)
+        fx = put_seg(mut g, fx, flim, foot_y, "^n", foot_key_st)
+        fx = put_seg(mut g, fx, flim, foot_y, " new   ", foot_st)
+        fx = put_seg(mut g, fx, flim, foot_y, "^r", foot_key_st)
+        fx = put_seg(mut g, fx, flim, foot_y, " rename   ", foot_st)
+        fx = put_seg(mut g, fx, flim, foot_y, "^d", foot_key_st)
+        let _ = put_seg(mut g, fx, flim, foot_y, " delete", foot_st)
     } else {
-        " up/down select  enter run  esc close "
+        fx = put_seg(mut g, fx, flim, foot_y, "↑↓", foot_key_st)
+        fx = put_seg(mut g, fx, flim, foot_y, " move   ", foot_st)
+        fx = put_seg(mut g, fx, flim, foot_y, "enter", foot_key_st)
+        fx = put_seg(mut g, fx, flim, foot_y, " select   ", foot_st)
+        fx = put_seg(mut g, fx, flim, foot_y, "esc", foot_key_st)
+        let _ = put_seg(mut g, fx, flim, foot_y, " close", foot_st)
     }
-    let _ = terminal.put_str_clipped(mut g, x + 2, foot_y, w - 4, footer, muted_st)
-    let _ = accent_st
     (cur_x, in_y)
 }
 
-/// Draws a sleek centered single-line input prompt modal (Rename Workspace/Session, Set Root).
+/// Draws a sleek borderless elevated single-line input prompt modal (Rename / Set Root).
 pub fn draw_prompt_modal(
     mut g: terminal.Grid,
     area: Rect,
@@ -537,41 +580,57 @@ pub fn draw_prompt_modal(
     hint: str,
     value: str,
 ) -> (u64, u64) {
-    let max_w: u64 = 60
-    let w = if area.w > max_w + 4 { max_w } else if area.w > 8 { area.w - 4 } else { area.w }
-    let h: u64 = if area.h >= 6 { 6 } else { area.h }
+    let max_w: u64 = 58
+    let w = if area.w > max_w + 6 { max_w } else if area.w > 12 { area.w - 6 } else { area.w }
+    let h: u64 = if area.h >= 8 { 8 } else { area.h }
     let x = area.x + (area.w - w) / 2
     let y = area.y + (area.h - h) / 3
     let box_r = Rect { x, y, w, h }
 
     let bg = color_modal_bg()
-    let bg_st = terminal.style_fg_bg(color_modal_fg(), bg)
-    let border_st = terminal.style_fg_bg(color_border_active(), bg)
     let title_st = terminal.style_full(color_modal_fg(), bg, terminal.ATTR_BOLD)
+    let faint_st = terminal.style_fg_bg(color_modal_faint(), bg)
     let muted_st = terminal.style_fg_bg(color_modal_muted(), bg)
     let input_st = terminal.style_fg_bg(color_modal_fg(), color_modal_input_bg())
-    let prompt_st = terminal.style_full(color_border_active(), color_modal_input_bg(), terminal.ATTR_BOLD)
+    let bar_st = terminal.style_full(color_border_active(), color_modal_input_bg(), terminal.ATTR_BOLD)
+    let foot_st = terminal.style_fg_bg(color_modal_faint(), color_modal_foot_bg())
+    let foot_key_st = terminal.style_fg_bg(color_modal_muted(), color_modal_foot_bg())
 
-    draw_box_border(mut g, box_r, border_st, bg_st)
-    if w < 10 || h < 5 {
-        return (x + 1, y + 1)
+    draw_elevated_card(mut g, box_r, bg)
+    if w < 14 || h < 6 {
+        return (x + 2, y + 2)
     }
 
-    let _ = terminal.put_str_clipped(mut g, x + 2, y, w - 4, " ${title} ", title_st)
+    // Row y+1: Header + esc
+    let _ = terminal.put_str_clipped(mut g, x + 3, y + 1, w - 10, title, title_st)
+    let _ = terminal.put_str_clipped(mut g, x + w - 6, y + 1, 3, "esc", faint_st)
 
-    let in_y = y + 2
-    let in_w = w - 4
-    terminal.fill_rect(mut g, terminal.rect(x + 2, in_y, in_w, 1), std.text.Char(' '), input_st)
-    let _ = terminal.put_str_clipped(mut g, x + 2, in_y, 2, "> ", prompt_st)
-    let v_x = x + 4
-    let v_max = if in_w > 2 { in_w - 2 } else { 0 }
+    // Row y+3: Input box with left emerald accent bar
+    let in_y = y + 3
+    let in_w = w - 6
+    terminal.fill_rect(mut g, terminal.rect(x + 3, in_y, in_w, 1), std.text.Char(' '), input_st)
+    terminal.put_char(mut g, x + 3, in_y, std.text.Char(0x258E), bar_st) // ▎
+    let v_x = x + 5
+    let v_max = if in_w > 3 { in_w - 3 } else { 0 }
     let end_x = terminal.put_str_clipped(mut g, v_x, in_y, v_max, value, input_st)
-    let cur_x = if end_x < x + w - 2 { end_x } else { x + w - 2 }
+    let cur_x = if end_x < x + w - 4 { end_x } else { x + w - 4 }
 
-    if hint.len() > 0 && h >= 6 {
-        let _ = terminal.put_str_clipped(mut g, x + 2, y + 4, w - 4, hint, muted_st)
+    // Row y+5: Subtle helper hint
+    if hint.len() > 0 && h >= 7 {
+        let _ = terminal.put_str_fit(mut g, x + 3, y + 5, w - 6, hint, muted_st, .Right)
     }
-    let _ = terminal.put_str_clipped(mut g, x + 2, y + h - 1, w - 4, " enter confirm  ^u clear  esc cancel ", muted_st)
+
+    // Bottom footer strip
+    let foot_y = y + h - 1
+    terminal.fill_rect(mut g, terminal.rect(x, foot_y, w, 1), std.text.Char(' '), foot_st)
+    let fx = x + 3
+    let flim = x + w - 3
+    fx = put_seg(mut g, fx, flim, foot_y, "enter", foot_key_st)
+    fx = put_seg(mut g, fx, flim, foot_y, " confirm   ", foot_st)
+    fx = put_seg(mut g, fx, flim, foot_y, "^u", foot_key_st)
+    fx = put_seg(mut g, fx, flim, foot_y, " clear   ", foot_st)
+    fx = put_seg(mut g, fx, flim, foot_y, "esc", foot_key_st)
+    let _ = put_seg(mut g, fx, flim, foot_y, " cancel", foot_st)
     (cur_x, in_y)
 }
 

@@ -192,7 +192,7 @@ pub fn list_saved_sessions(base_dir: str) -> Vec<str> needs { std.sys.Fs } {
     let names: Vec<str> = []
     let idx = load_index(base_dir)
     for s in idx.sessions {
-        if is_valid_session_name(s) && !names.contains(s) {
+        if is_valid_session_name(s) && !names.contains(s) && (std.sys.Fs.exists(session_file_path(base_dir, s)) ?? false) {
             names.push(s.clone())
         }
     }

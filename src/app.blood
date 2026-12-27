@@ -845,7 +845,7 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
             "saved"
         }
         items.push(PaletteItem {
-            category: "Session",
+            category: "Sessions",
             title: sname.clone(),
             detail,
             shortcut: if is_cur { "active" } else { "" },
@@ -855,15 +855,15 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
 
     if sessions_only {
         items.push(PaletteItem {
-            category: "Session",
-            title: "+ New session",
-            detail: "create next numbered session",
+            category: "Actions",
+            title: "New session",
+            detail: "",
             shortcut: "Ctrl+n",
             action: .NewSession,
         })
         items.push(PaletteItem {
-            category: "Session",
-            title: "Rename current session",
+            category: "Actions",
+            title: "Rename session",
             detail: cur_sess,
             shortcut: "Ctrl+r",
             action: .RenameSession,
@@ -873,14 +873,14 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
 
     // Session actions
     items.push(PaletteItem {
-        category: "Session",
+        category: "Sessions",
         title: "New session",
-        detail: "auto-numbered",
+        detail: "",
         shortcut: "Alt+s",
         action: .NewSession,
     })
     items.push(PaletteItem {
-        category: "Session",
+        category: "Sessions",
         title: "Rename session",
         detail: "",
         shortcut: "",
@@ -890,33 +890,33 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
     // Workspace actions
     let root_detail = if app.active_ws_idx() is .Some(wi) {
         let r = app.sessions[app.active_session_idx].workspaces[wi].root.clone()
-        if r.len() > 0 { shorten_home(r, app.home) } else { "not set (inherits pane cwd)" }
+        if r.len() > 0 { shorten_home(r, app.home) } else { "" }
     } else {
         ""
     }
     items.push(PaletteItem {
-        category: "Workspace",
-        title: "Set workspace root to current cwd",
-        detail: root_detail.clone(),
+        category: "Workspaces",
+        title: "Set root to current dir",
+        detail: "",
         shortcut: "",
         action: .SetWorkspaceRootCurrent,
     })
     items.push(PaletteItem {
-        category: "Workspace",
-        title: "Edit workspace root path",
+        category: "Workspaces",
+        title: "Edit workspace root",
         detail: root_detail,
         shortcut: "Alt+d",
         action: .SetWorkspaceRootPrompt,
     })
     items.push(PaletteItem {
-        category: "Workspace",
+        category: "Workspaces",
         title: "Clear workspace root",
-        detail: "inherit focused pane cwd",
+        detail: "",
         shortcut: "",
         action: .ClearWorkspaceRoot,
     })
     items.push(PaletteItem {
-        category: "Workspace",
+        category: "Workspaces",
         title: "Rename workspace",
         detail: "",
         shortcut: "Alt+r",
@@ -927,8 +927,8 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
     for ws in app.sessions[app.active_session_idx].workspaces {
         let lbl = app.workspace_label(ws)
         items.push(PaletteItem {
-            category: "Workspace",
-            title: "Go to ${ws.number}:${lbl}",
+            category: "Workspaces",
+            title: "${ws.number}:${lbl}",
             detail: if ws.root.len() > 0 { shorten_home(ws.root, app.home) } else { "" },
             shortcut: "Alt+${ws.number}",
             action: .SwitchWorkspace { number: ws.number },
@@ -939,14 +939,14 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
     items.push(PaletteItem {
         category: "Pane",
         title: "Auto-split pane",
-        detail: "longest visual axis",
+        detail: "",
         shortcut: "Alt+Enter",
         action: .AutoSplit,
     })
     items.push(PaletteItem {
         category: "Pane",
         title: "Toggle zoom",
-        detail: "fullscreen active pane",
+        detail: "",
         shortcut: "Alt+f",
         action: .ToggleZoom,
     })
@@ -965,7 +965,7 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
             .Popup => "popup"
         }
         items.push(PaletteItem {
-            category: "Bind",
+            category: "Binds",
             title: app.config.binds[i].label.clone(),
             detail: mode_lbl,
             shortcut: app.config.binds[i].combo_str.clone(),
@@ -977,14 +977,14 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
     items.push(PaletteItem {
         category: "System",
         title: "Reload init.lua",
-        detail: shorten_home(app.config_path, app.home),
+        detail: "",
         shortcut: "",
         action: .ReloadConfig,
     })
     items.push(PaletteItem {
         category: "System",
         title: "Quit bspmux",
-        detail: "save all sessions & exit",
+        detail: "",
         shortcut: "Alt+m",
         action: .Quit,
     })

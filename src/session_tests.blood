@@ -82,5 +82,12 @@ test "atomic session save and load roundtrip with MemFs" {
         let restored_tree = tree_from_saved(got.workspaces[0].tree_root, got.workspaces[0].nodes)
         assert restored_tree.pane_count() == 2
         assert list_saved_sessions(base) == ["0"]
+
+        // Renaming/deleting removes old session file and must not leave a ghost entry from state.json.
+        let renamed = SavedSession { name: "bspmux", active_workspace: 1, workspaces: [] }
+        save_session(base, renamed)?
+        delete_session_file(base, "0")
+        let after = list_saved_sessions(base)
+        assert after == ["bspmux"]
     }
 }
