@@ -132,15 +132,102 @@ pub struct LuaContext {
     pub rows: u64
 }
 
+@derive(Copy, Eq, Show)
+pub enum BarPosition {
+    Bottom
+    Top
+    None
+}
+
+@derive(Copy, Eq, Show)
+pub enum DividerStyle {
+    Thin
+    Heavy
+    Double
+    Dashed
+    None
+}
+
+@derive(Copy, Eq, Show)
+pub enum BorderStyle {
+    None
+    Rounded
+    Sharp
+}
+
+@derive(Copy, Eq, Show)
+pub enum ModalAlign {
+    Center
+    Top
+    Bottom
+}
+
+@derive(Eq)
+pub struct StyledSpan {
+    pub text: str
+    pub fg: Option<terminal.Color>
+    pub bg: Option<terminal.Color>
+    pub bold: bool
+}
+
+pub struct BarConfig {
+    pub position: BarPosition = .Bottom
+    pub separator: str = "  ·  "
+    pub padding: u64 = 1
+    pub left: Vec<str>
+    pub center: Vec<str>
+    pub right: Vec<str>
+}
+
+pub fn BarConfig.default() -> BarConfig {
+    BarConfig {
+        position: .Bottom,
+        separator: "  ·  ",
+        padding: 1,
+        left: ["session", "workspaces", "layout", "root", "zoom", "scroll", "plugins", "toast"],
+        center: [],
+        right: ["clock", "host"],
+    }
+}
+
+pub struct UiConfig {
+    pub dividers: DividerStyle = .Thin
+    pub modal_align: ModalAlign = .Center
+    pub modal_border: BorderStyle = .None
+    pub modal_width: u64 = 68
+    pub palette_title: str = "Commands"
+    pub palette_placeholder: str = "Search..."
+    pub palette_prompt: str = "> "
+    pub popup_border: BorderStyle = .None
+    pub popup_title_bar: bool = true
+    pub outer_gap_x: u64 = 0
+    pub outer_gap_y: u64 = 0
+}
+
+@derive(Eq)
+pub struct WidgetPlacement {
+    pub name: str
+    pub anchor: str
+    pub x: u64
+    pub y: u64
+    pub offset_x: i64
+    pub offset_y: i64
+    pub spans: Vec<StyledSpan>
+}
+
 pub struct Config {
     pub binds: Vec<UserBind>
     pub commands: Vec<PluginCommand>
     pub custom_layouts: Vec<str>
+    pub custom_modules: Vec<str>
     pub shell: Option<str>
     pub theme: Theme
     pub options: AppOptions
+    pub bar: BarConfig
+    pub ui: UiConfig
     pub loaded_plugins: Vec<str>
     pub has_status_widgets: bool
+    pub has_widgets: bool
     pub has_event_hooks: bool
     pub error: Option<str>
 }
@@ -158,11 +245,15 @@ pub fn Config.default() -> Config {
         binds: [],
         commands: [],
         custom_layouts: [],
+        custom_modules: [],
         shell: .None,
         theme: Theme.default(),
         options: AppOptions {},
+        bar: BarConfig.default(),
+        ui: UiConfig {},
         loaded_plugins: [],
         has_status_widgets: false,
+        has_widgets: false,
         has_event_hooks: false,
         error: .None,
     }
@@ -329,6 +420,12 @@ __bspmux_hooks = {}
 __bspmux_status_fns = {}
 __bspmux_layouts = {}
 __bspmux_layout_order = {}
+__bspmux_modules = {}
+__bspmux_module_order = {}
+__bspmux_module_clicks = {}
+__bspmux_widgets = {}
+__bspmux_bar = {}
+__bspmux_ui = {}
 __bspmux_theme = {}
 __bspmux_opts = {}
 __bspmux_actions = {}
@@ -420,6 +517,78 @@ function bspmux.theme(tbl)
     end
 end
 
+function bspmux.bar(tbl)
+    if type(tbl) ~= "table" then return end
+    for k, v in pairs(tbl) do
+        __bspmux_bar[k] = v
+    end
+end
+
+function bspmux.ui(tbl)
+    if type(tbl) ~= "table" then return end
+    for k, v in pairs(tbl) do
+        __bspmux_ui[k] = v
+    end
+end
+
+function bspmux.module(name, spec)
+    if type(name) ~= "string" or #name == 0 then return end
+    if __bspmux_modules[name] == nil then
+        __bspmux_module_order[#__bspmux_module_order + 1] = name
+    end
+    if type(spec) == "function" then
+        __bspmux_modules[name] = spec
+        __bspmux_module_clicks[name] = nil
+    elseif type(spec) == "string" then
+        local txt = spec
+        __bspmux_modules[name] = function() return txt end
+        __bspmux_module_clicks[name] = nil
+    elseif type(spec) == "table" then
+        if type(spec.render) == "function" then
+            __bspmux_modules[name] = spec.render
+        elseif type(spec.text) == "string" then
+            local s = spec
+            __bspmux_modules[name] = function() return s end
+        end
+        if type(spec.on_click) == "function" then
+            __bspmux_module_clicks[name] = spec.on_click
+        else
+            __bspmux_module_clicks[name] = nil
+        end
+    end
+end
+
+function bspmux.widget(name, spec)
+    if type(name) ~= "string" or #name == 0 or type(spec) ~= "table" then return end
+    local rfn = nil
+    if type(spec.render) == "function" then
+        rfn = spec.render
+    elseif type(spec.text) == "string" then
+        local s = spec
+        rfn = function() return s end
+    end
+    if rfn == nil then return end
+    if type(spec.on_click) == "function" then
+        __bspmux_module_clicks["widget:" .. name] = spec.on_click
+    end
+    local entry = {
+        name = name,
+        anchor = spec.anchor or "top_right",
+        x = spec.x or 0,
+        y = spec.y or 0,
+        offset_x = spec.offset_x or 0,
+        offset_y = spec.offset_y or 0,
+        render = rfn
+    }
+    for i = 1, #__bspmux_widgets do
+        if __bspmux_widgets[i].name == name then
+            __bspmux_widgets[i] = entry
+            return
+        end
+    end
+    __bspmux_widgets[#__bspmux_widgets + 1] = entry
+end
+
 function bspmux.options(tbl)
     if type(tbl) ~= "table" then return end
     for k, v in pairs(tbl) do
@@ -502,12 +671,93 @@ function __bspmux_eval_layout(name, panes, area, opts)
     return fn(panes, area, opts)
 end
 
+function __bspmux_normalize_spans(res)
+    local spans = {}
+    if type(res) == "string" then
+        if #res > 0 then
+            spans[1] = { text = res, fg = "", bg = "", bold = false }
+        end
+    elseif type(res) == "table" then
+        if type(res.text) == "string" then
+            if #res.text > 0 then
+                spans[1] = {
+                    text = res.text,
+                    fg = res.fg or res.color or "",
+                    bg = res.bg or "",
+                    bold = res.bold == true
+                }
+            end
+        else
+            for i = 1, #res do
+                local item = res[i]
+                if type(item) == "string" and #item > 0 then
+                    spans[#spans + 1] = { text = item, fg = "", bg = "", bold = false }
+                elseif type(item) == "table" and type(item.text) == "string" and #item.text > 0 then
+                    spans[#spans + 1] = {
+                        text = item.text,
+                        fg = item.fg or item.color or "",
+                        bg = item.bg or "",
+                        bold = item.bold == true
+                    }
+                end
+            end
+        end
+    end
+    return spans
+end
+
+function __bspmux_eval_modules(ctx)
+    local out = {}
+    for i = 1, #__bspmux_module_order do
+        local name = __bspmux_module_order[i]
+        local fn = __bspmux_modules[name]
+        if fn ~= nil then
+            local spans = __bspmux_normalize_spans(fn(ctx))
+            out[#out + 1] = { name = name, spans = spans }
+        end
+    end
+    return out
+end
+
+function __bspmux_click_module(name, ctx)
+    __bspmux_actions = {}
+    local fn = __bspmux_module_clicks[name]
+    if fn ~= nil then
+        fn(ctx)
+    end
+    return __bspmux_actions
+end
+
+function __bspmux_eval_widgets(ctx)
+    local out = {}
+    for i = 1, #__bspmux_widgets do
+        local w = __bspmux_widgets[i]
+        local spans = __bspmux_normalize_spans(w.render(ctx))
+        if #spans > 0 then
+            out[#out + 1] = {
+                name = w.name,
+                anchor = w.anchor,
+                x = w.x,
+                y = w.y,
+                offset_x = w.offset_x,
+                offset_y = w.offset_y,
+                spans = spans
+            }
+        end
+    end
+    return out
+end
+
 function __bspmux_meta()
     local hooks = 0
     for _, list in pairs(__bspmux_hooks) do
         hooks = hooks + #list
     end
-    return { status_count = #__bspmux_status_fns, hook_count = hooks }
+    return {
+        status_count = #__bspmux_status_fns,
+        hook_count = hooks,
+        widget_count = #__bspmux_widgets
+    }
 end
 """
 
@@ -926,6 +1176,19 @@ priv fn extract_config_from_vm(mut vm: lua.Vm, move loaded_plugins: Vec<str>) ->
         apply_options_table(mut options, ov)
     }
 
+    let bar = BarConfig.default()
+    if !options.status_bar {
+        bar.position = .None
+    }
+    if (try vm.get_global("__bspmux_bar")).ok() is .Some(bv) {
+        apply_bar_table(mut bar, bv)
+    }
+
+    let ui_cfg = UiConfig {}
+    if (try vm.get_global("__bspmux_ui")).ok() is .Some(uv) {
+        apply_ui_table(mut ui_cfg, uv)
+    }
+
     let shell: Option<str> = match (try vm.get_global("__bspmux_shell")).ok() {
         .Some(sv) => {
             if sv.to_str() is .Some(s) && s.len() > 0 { .Some(move s) } else { .None }
@@ -938,11 +1201,20 @@ priv fn extract_config_from_vm(mut vm: lua.Vm, move loaded_plugins: Vec<str>) ->
         custom_layouts = extract_string_array(lv)
     }
 
+    let custom_modules: Vec<str> = []
+    if (try vm.get_global("__bspmux_module_order")).ok() is .Some(mv_ord) {
+        custom_modules = extract_string_array(mv_ord)
+    }
+
     let has_status_widgets = false
+    let has_widgets = false
     let has_event_hooks = false
     if (try vm.call("__bspmux_meta", [])).ok() is .Some(mv) {
         if mv.get_view("status_count") is .Some(sc) {
             has_status_widgets = (sc.as_i64() ?? 0) > 0
+        }
+        if mv.get_view("widget_count") is .Some(wc) {
+            has_widgets = (wc.as_i64() ?? 0) > 0
         }
         if mv.get_view("hook_count") is .Some(hc) {
             has_event_hooks = (hc.as_i64() ?? 0) > 0
@@ -953,11 +1225,15 @@ priv fn extract_config_from_vm(mut vm: lua.Vm, move loaded_plugins: Vec<str>) ->
         binds,
         commands,
         custom_layouts,
+        custom_modules,
         shell,
         theme,
         options,
+        bar,
+        ui: ui_cfg,
         loaded_plugins,
         has_status_widgets,
+        has_widgets,
         has_event_hooks,
         error: .None,
     }
@@ -1252,4 +1528,227 @@ pub fn LuaRuntime.eval_layout(
 
     rt.vm = .Some(move vm)
     result
+}
+
+priv fn apply_bar_table(mut bar: BarConfig, val: lua.Value) {
+    match val {
+        .Table(entries) => {
+            for e in entries {
+                let .Some(k) = e.key.to_str() else { continue }
+                if k == "position" {
+                    if e.value.to_str() is .Some(s) {
+                        let ls = ascii_lower_str(s.trim())
+                        if ls == "top" { bar.position = .Top }
+                        else if ls == "bottom" { bar.position = .Bottom }
+                        else if ls == "none" || ls == "hidden" || ls == "off" { bar.position = .None }
+                    }
+                } else if k == "separator" {
+                    if e.value.to_str() is .Some(s) { bar.separator = move s }
+                } else if k == "padding" {
+                    if e.value.as_i64() is .Some(n) && n >= 0 && n <= 16 {
+                        bar.padding = n.to_u64()
+                    }
+                } else if k == "left" {
+                    bar.left = extract_string_array(e.value)
+                } else if k == "center" {
+                    bar.center = extract_string_array(e.value)
+                } else if k == "right" {
+                    bar.right = extract_string_array(e.value)
+                }
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn parse_border_style(s: str) -> Option<BorderStyle> {
+    let ls = ascii_lower_str(s.trim())
+    if ls == "none" || ls == "flat" || ls == "off" { .Some(.None) }
+    else if ls == "rounded" || ls == "round" { .Some(.Rounded) }
+    else if ls == "sharp" || ls == "single" || ls == "box" { .Some(.Sharp) }
+    else { .None }
+}
+
+priv fn apply_ui_table(mut ui_cfg: UiConfig, val: lua.Value) {
+    match val {
+        .Table(entries) => {
+            for e in entries {
+                let .Some(k) = e.key.to_str() else { continue }
+                if k == "dividers" {
+                    if e.value.to_str() is .Some(s) {
+                        let ls = ascii_lower_str(s.trim())
+                        if ls == "thin" || ls == "single" { ui_cfg.dividers = .Thin }
+                        else if ls == "heavy" || ls == "thick" || ls == "bold" { ui_cfg.dividers = .Heavy }
+                        else if ls == "double" { ui_cfg.dividers = .Double }
+                        else if ls == "dashed" || ls == "dash" { ui_cfg.dividers = .Dashed }
+                        else if ls == "none" || ls == "hidden" || ls == "off" { ui_cfg.dividers = .None }
+                    }
+                } else if k == "modal_align" {
+                    if e.value.to_str() is .Some(s) {
+                        let ls = ascii_lower_str(s.trim())
+                        if ls == "center" || ls == "middle" { ui_cfg.modal_align = .Center }
+                        else if ls == "top" { ui_cfg.modal_align = .Top }
+                        else if ls == "bottom" { ui_cfg.modal_align = .Bottom }
+                    }
+                } else if k == "modal_border" {
+                    if e.value.to_str() is .Some(s) {
+                        if parse_border_style(s) is .Some(bs) { ui_cfg.modal_border = bs }
+                    }
+                } else if k == "modal_width" {
+                    if e.value.as_i64() is .Some(n) && n >= 32 && n <= 160 {
+                        ui_cfg.modal_width = n.to_u64()
+                    }
+                } else if k == "palette_title" {
+                    if e.value.to_str() is .Some(s) { ui_cfg.palette_title = move s }
+                } else if k == "palette_placeholder" {
+                    if e.value.to_str() is .Some(s) { ui_cfg.palette_placeholder = move s }
+                } else if k == "palette_prompt" {
+                    if e.value.to_str() is .Some(s) { ui_cfg.palette_prompt = move s }
+                } else if k == "popup_border" {
+                    if e.value.to_str() is .Some(s) {
+                        if parse_border_style(s) is .Some(bs) { ui_cfg.popup_border = bs }
+                    }
+                } else if k == "popup_title_bar" {
+                    if e.value.as_bool() is .Some(b) { ui_cfg.popup_title_bar = b }
+                } else if k == "outer_gap_x" {
+                    if e.value.as_i64() is .Some(n) && n >= 0 && n <= 16 {
+                        ui_cfg.outer_gap_x = n.to_u64()
+                    }
+                } else if k == "outer_gap_y" {
+                    if e.value.as_i64() is .Some(n) && n >= 0 && n <= 8 {
+                        ui_cfg.outer_gap_y = n.to_u64()
+                    }
+                } else if k == "outer_gap" {
+                    if e.value.as_i64() is .Some(n) && n >= 0 && n <= 8 {
+                        ui_cfg.outer_gap_x = n.to_u64()
+                        ui_cfg.outer_gap_y = n.to_u64()
+                    }
+                }
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn decode_styled_spans(val: lua.Value) -> Vec<StyledSpan> {
+    let out: Vec<StyledSpan> = []
+    match val {
+        .Table(entries) => {
+            let max_i: i64 = 0
+            for e in entries {
+                if e.key.as_i64() is .Some(k) && k > max_i { max_i = k }
+            }
+            let idx: i64 = 1
+            while idx <= max_i {
+                for e in entries {
+                    if e.key.as_i64() == .Some(idx) {
+                        let text = match e.value.get_view("text") {
+                            .Some(tv) => tv.to_str() ?? ""
+                            .None => ""
+                        }
+                        if text.len() > 0 {
+                            let fg_s = match e.value.get_view("fg") { .Some(v) => v.to_str() ?? "", .None => "" }
+                            let bg_s = match e.value.get_view("bg") { .Some(v) => v.to_str() ?? "", .None => "" }
+                            let bold = match e.value.get_view("bold") { .Some(v) => v.as_bool() ?? false, .None => false }
+                            let fg: Option<terminal.Color> = if fg_s.len() > 0 { parse_hex_color(fg_s) } else { .None }
+                            let bg: Option<terminal.Color> = if bg_s.len() > 0 { parse_hex_color(bg_s) } else { .None }
+                            out.push(StyledSpan { text, fg, bg, bold })
+                        }
+                    }
+                }
+                idx += 1
+            }
+        }
+        _ => ()
+    }
+    out
+}
+
+/// Evaluates all registered Lua custom bar modules (`bspmux.module(name, ...)`).
+pub fn LuaRuntime.eval_modules(mut rt: LuaRuntime, ctx: LuaContext) -> Map<str, Vec<StyledSpan>> {
+    let out = Map.new<str, Vec<StyledSpan>>()
+    let .Some(vm) = std.mem.take(mut rt.vm) else {
+        return out
+    }
+    let args: Vec<lua.Value> = [context_to_lua(ctx)]
+    if (try vm.call("__bspmux_eval_modules", args)).ok() is .Some(val) {
+        match val {
+            .Table(entries) => {
+                for e in entries {
+                    let name = match e.value.get_view("name") {
+                        .Some(nv) => nv.to_str() ?? ""
+                        .None => ""
+                    }
+                    if name.len() > 0 {
+                        let spans = match e.value.get_view("spans") {
+                            .Some(sv) => decode_styled_spans(sv)
+                            .None => []
+                        }
+                        out.insert(name, move spans)
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+    rt.vm = .Some(move vm)
+    out
+}
+
+/// Invokes a custom module's or widget's `on_click(ctx)` callback.
+pub fn LuaRuntime.click_module(
+    mut rt: LuaRuntime,
+    name: str,
+    ctx: LuaContext,
+) -> (Vec<LuaAction>, Option<str>) {
+    let .Some(vm) = std.mem.take(mut rt.vm) else {
+        return ([], .None)
+    }
+    let args: Vec<lua.Value> = [lua.Value.from_str(name), context_to_lua(ctx)]
+    let res = match try vm.call("__bspmux_click_module", args) {
+        .Ok(val) => (decode_actions(val), .None)
+        .Err(e) => ([], .Some("lua click(${name}): ${e.message}"))
+    }
+    rt.vm = .Some(move vm)
+    res
+}
+
+/// Evaluates all registered floating overlay widgets (`bspmux.widget(name, ...)`).
+pub fn LuaRuntime.eval_widgets(mut rt: LuaRuntime, ctx: LuaContext) -> Vec<WidgetPlacement> {
+    let out: Vec<WidgetPlacement> = []
+    let .Some(vm) = std.mem.take(mut rt.vm) else {
+        return out
+    }
+    let args: Vec<lua.Value> = [context_to_lua(ctx)]
+    if (try vm.call("__bspmux_eval_widgets", args)).ok() is .Some(val) {
+        match val {
+            .Table(entries) => {
+                let max_i: i64 = 0
+                for e in entries {
+                    if e.key.as_i64() is .Some(k) && k > max_i { max_i = k }
+                }
+                let idx: i64 = 1
+                while idx <= max_i {
+                    for e in entries {
+                        if e.key.as_i64() == .Some(idx) {
+                            let name = match e.value.get_view("name") { .Some(v) => v.to_str() ?? "", .None => "" }
+                            let anchor = match e.value.get_view("anchor") { .Some(v) => v.to_str() ?? "top_right", .None => "top_right" }
+                            let x = lua_num_u64(e.value, "x", 0)
+                            let y = lua_num_u64(e.value, "y", 0)
+                            let ox = match e.value.get_view("offset_x") { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+                            let oy = match e.value.get_view("offset_y") { .Some(v) => v.as_i64() ?? 0, .None => 0 }
+                            let spans = match e.value.get_view("spans") { .Some(sv) => decode_styled_spans(sv), .None => [] }
+                            if name.len() > 0 && spans.len() > 0 {
+                                out.push(WidgetPlacement { name, anchor, x, y, offset_x: ox, offset_y: oy, spans })
+                            }
+                        }
+                    }
+                    idx += 1
+                }
+            }
+            _ => ()
+        }
+    }
+    rt.vm = .Some(move vm)
+    out
 }

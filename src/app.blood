@@ -31,6 +31,9 @@ pub struct App {
     pub config: Config
     pub lua_rt: LuaRuntime
     pub plugin_status: Vec<StatusSegment>
+    pub custom_modules: Map<str, Vec<StyledSpan>>
+    pub overlay_widgets: Vec<WidgetPlacement>
+    pub bar_hits: Vec<BarHitRegion>
     pub data_dir: str
     pub config_path: str
     pub home: str
@@ -50,8 +53,19 @@ pub struct App {
 }
 
 pub fn App.pane_area(app: App) -> Rect {
-    let h = if app.config.options.status_bar && app.rows > 1 { app.rows - 1 } else if app.rows > 0 { app.rows } else { 1 }
-    Rect { x: 0, y: 0, w: app.cols, h }
+    let base_y: u64 = match app.config.bar.position {
+        .Top => if app.rows > 1 { 1 } else { 0 }
+        _ => 0
+    }
+    let base_h: u64 = match app.config.bar.position {
+        .Top | .Bottom => if app.rows > 1 { app.rows - 1 } else if app.rows > 0 { app.rows } else { 1 }
+        .None => if app.rows > 0 { app.rows } else { 1 }
+    }
+    let gx = if app.config.ui.outer_gap_x * 2 + 4 < app.cols { app.config.ui.outer_gap_x } else { 0 }
+    let gy = if app.config.ui.outer_gap_y * 2 + 2 < base_h { app.config.ui.outer_gap_y } else { 0 }
+    let w = if app.cols > gx * 2 { app.cols - gx * 2 } else { app.cols }
+    let h = if base_h > gy * 2 { base_h - gy * 2 } else { base_h }
+    Rect { x: gx, y: base_y + gy, w, h }
 }
 
 pub fn App.lua_context(app: App) -> LuaContext {
@@ -178,26 +192,67 @@ pub fn App.cycle_active_layout(
 }
 
 pub fn App.refresh_plugin_status(mut app: App) {
-    if !app.config.has_status_widgets {
-        if app.plugin_status.len() > 0 {
+    let needs_ctx = app.config.has_status_widgets || app.config.custom_modules.len() > 0 || app.config.has_widgets
+    if !needs_ctx {
+        if app.plugin_status.len() > 0 || app.custom_modules.len() > 0 || app.overlay_widgets.len() > 0 {
             app.plugin_status = []
+            app.custom_modules = Map.new<str, Vec<StyledSpan>>()
+            app.overlay_widgets = []
             app.needs_render = true
         }
         return
     }
     let ctx = app.lua_context()
-    let next = app.lua_rt.eval_status(ctx)
-    let changed = next.len() != app.plugin_status.len()
-    if !changed {
-        for i in 0..next.len() {
-            if next[i].text != app.plugin_status[i].text || next[i].color != app.plugin_status[i].color {
-                changed = true
-                break
+    if app.config.has_status_widgets {
+        let next = app.lua_rt.eval_status(ctx)
+        let changed = next.len() != app.plugin_status.len()
+        if !changed {
+            for i in 0..next.len() {
+                if next[i].text != app.plugin_status[i].text || next[i].color != app.plugin_status[i].color {
+                    changed = true
+                    break
+                }
             }
         }
+        if changed {
+            app.plugin_status = move next
+            app.needs_render = true
+        }
+    } else if app.plugin_status.len() > 0 {
+        app.plugin_status = []
+        app.needs_render = true
     }
-    if changed {
-        app.plugin_status = move next
+
+    if app.config.custom_modules.len() > 0 {
+        let next_mods = app.lua_rt.eval_modules(ctx)
+        let mod_changed = next_mods.len() != app.custom_modules.len()
+        if !mod_changed {
+            for k in app.config.custom_modules {
+                let a = next_mods.get_view(k)
+                let b = app.custom_modules.get_view(k)
+                if a != b {
+                    mod_changed = true
+                    break
+                }
+            }
+        }
+        if mod_changed {
+            app.custom_modules = move next_mods
+            app.needs_render = true
+        }
+    } else if app.custom_modules.len() > 0 {
+        app.custom_modules = Map.new<str, Vec<StyledSpan>>()
+        app.needs_render = true
+    }
+
+    if app.config.has_widgets {
+        let next_w = app.lua_rt.eval_widgets(ctx)
+        if next_w != app.overlay_widgets {
+            app.overlay_widgets = move next_w
+            app.needs_render = true
+        }
+    } else if app.overlay_widgets.len() > 0 {
+        app.overlay_widgets = []
         app.needs_render = true
     }
 }
@@ -1943,26 +1998,46 @@ pub fn App.handle_mouse_event(
 
     let area = app.pane_area()
 
-    // Click on bottom status bar -> switch workspace or open session switcher!
-    if row >= area.h && kind == terminal.MOUSE_PRESS && button == 0 {
-        let sess_start: u64 = 1
-        let sess_end = sess_start + app.sessions[app.active_session_idx].name.len() + 2
-        if col >= sess_start && col < sess_end {
-            app.overlay = Overlay.Palette { query: "", selected: 0, sessions_only: true }
-            app.needs_render = true
-            return
-        }
-        let x = sess_end + 3 // " │ "
-        for ws in app.sessions[app.active_session_idx].workspaces {
-            let lbl = app.workspace_label(ws)
-            let tab_w = "${ws.number}:${lbl}".len()
-            if col >= x && col < x + tab_w {
-                let target_num = ws.number
-                app.switch_workspace(mut poller, target_num, now_ns)
+    // Click on any rendered bar module or floating Lua widget hit region!
+    if kind == terminal.MOUSE_PRESS && button == 0 {
+        for hr in app.bar_hits {
+            if row == hr.row && col >= hr.x_start && col < hr.x_end {
+                let hit_kind = match hr.kind {
+                    .SessionSwitcher => BarHitKind.SessionSwitcher
+                    .Workspace { number } => BarHitKind.Workspace { number }
+                    .CycleLayout => BarHitKind.CycleLayout
+                    .LuaModule { name } => BarHitKind.LuaModule { name: name.clone() }
+                }
+                match move hit_kind {
+                    .SessionSwitcher => {
+                        app.overlay = Overlay.Palette { query: "", selected: 0, sessions_only: true }
+                        app.needs_render = true
+                    }
+                    .Workspace { number } => app.switch_workspace(mut poller, number, now_ns)
+                    .CycleLayout => app.cycle_active_layout(mut poller, now_ns)
+                    .LuaModule { name } => {
+                        let ctx = app.lua_context()
+                        let res = app.lua_rt.click_module(name, ctx)
+                        if res.1 is .Some(err) {
+                            app.set_toast(err, now_ns)
+                        }
+                        if res.0.len() > 0 {
+                            app.apply_lua_actions(mut poller, move res.0, now_ns)
+                        }
+                    }
+                }
                 return
             }
-            x += tab_w + 2
         }
+    }
+
+    // Ignore clicks on empty space of the status bar row itself
+    let is_bar_row = match app.config.bar.position {
+        .Top => row == 0
+        .Bottom => app.rows > 0 && row == app.rows - 1
+        .None => false
+    }
+    if is_bar_row {
         return
     }
 
@@ -2142,7 +2217,16 @@ pub fn App.render(
                     }
                 }
             }
-            draw_dividers(mut screen.grid, area, lay.dividers, focused_rect, app.config.theme)
+            draw_dividers(mut screen.grid, area, lay.dividers, focused_rect, app.config.theme, app.config.ui.dividers)
+        }
+    }
+
+    // Floating overlay Lua widgets (anchored anywhere on the viewport)
+    let all_hits: Vec<BarHitRegion> = []
+    if app.overlay_widgets.len() > 0 {
+        let whits = draw_overlay_widgets(mut screen.grid, area, app.overlay_widgets, app.config.theme)
+        for h in move whits {
+            all_hits.push(move h)
         }
     }
 
@@ -2157,6 +2241,7 @@ pub fn App.render(
                 app.config.options.popup_width,
                 app.config.options.popup_height,
                 app.config.theme,
+                app.config.ui,
             )
             active_scroll = app.panes[pi].scroll_offset()
             let c = app.panes[pi].term.cursor()
@@ -2171,8 +2256,8 @@ pub fn App.render(
         }
     }
 
-    // Status bar
-    if app.config.options.status_bar {
+    // Modular Status Bar (top, bottom, or hidden)
+    if !(app.config.bar.position is .None) {
         let ws_tabs: Vec<StatusBarWs> = []
         let s_idx = app.active_session_idx
         let active_ws_num = app.sessions[s_idx].active_workspace
@@ -2188,21 +2273,42 @@ pub fn App.render(
         } else {
             ""
         }
-        draw_status_bar(mut screen.grid, StatusBarInfo {
+        let focused_cwd_short = if app.focused_pane_id() is .Some(fpid) {
+            if app.find_pane_idx(fpid) is .Some(fpi) && app.panes[fpi].cwd.len() > 0 {
+                shorten_home(app.panes[fpi].cwd, app.home)
+            } else {
+                ""
+            }
+        } else {
+            ""
+        }
+        let active_pane_count: u64 = if app.active_ws_idx() is .Some(wi2) {
+            app.sessions[s_idx].workspaces[wi2].tree.pane_count()
+        } else {
+            0
+        }
+        let bhits = draw_status_bar(mut screen.grid, StatusBarInfo {
             session_name: app.sessions[s_idx].name.clone(),
             workspaces: move ws_tabs,
             workspace_root_short: active_root,
+            focused_cwd_short,
+            pane_count: active_pane_count,
             layout_badge: active_layout_badge,
             zoomed: active_zoomed,
             scroll_offset: active_scroll,
             toast: active_toast,
             plugin_segments: app.plugin_status.clone(),
+            custom_modules: app.custom_modules.clone(),
             clock_text: app.clock_text.clone(),
             hostname: app.hostname.clone(),
             show_clock: app.config.options.status_clock,
             show_host: app.config.options.status_host,
-        }, app.config.theme)
+        }, app.config.theme, app.config.bar)
+        for h in move bhits {
+            all_hits.push(move h)
+        }
     }
+    app.bar_hits = move all_hits
 
     // Overlay modal (Command Palette / Session Switcher / Prompt)
     match app.overlay {
@@ -2217,14 +2323,14 @@ pub fn App.render(
             } else {
                 filtered.len() - 1
             }
-            let pos = draw_palette_modal(mut screen.grid, area, sessions_only, query, sel, items, filtered, app.config.theme)
+            let pos = draw_palette_modal(mut screen.grid, area, sessions_only, query, sel, items, filtered, app.config.theme, app.config.ui)
             cur_col = pos.0
             cur_row = pos.1
             cur_vis = true
             cur_shape = terminal.CursorShape.Bar
         }
         .Prompt { title, hint, value, .. } => {
-            let pos = draw_prompt_modal(mut screen.grid, area, title, hint, value, app.config.theme)
+            let pos = draw_prompt_modal(mut screen.grid, area, title, hint, value, app.config.theme, app.config.ui)
             cur_col = pos.0
             cur_row = pos.1
             cur_vis = true

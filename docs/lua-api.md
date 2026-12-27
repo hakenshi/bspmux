@@ -29,6 +29,10 @@ On startup (and whenever you trigger reload), `bspmux` loads files from `$XDG_CO
 | Capability | Function | Examples |
 |---|---|---|
 | **Custom Themes** | `bspmux.theme(tbl)` | Full color palettes (`#RRGGBB` or `"transparent"`) for dividers, status bar, session badge, and modals |
+| **Modular 3-Slot Bar** | `bspmux.bar(tbl)` | Move the bar to `"top"`, `"bottom"`, or `"none"`, and arrange built-in or custom modules in `left` / `center` / `right` slots |
+| **Clickable Bar Modules** | `bspmux.module(name, spec)` | Build multi-span colored pills (`fg`, `bg`, `bold`) with live `on_click(ctx)` mouse actions — or override built-in modules |
+| **Full UI Chrome** | `bspmux.ui(tbl)` | Customize divider glyphs (`thin`, `heavy`, `double`, `dashed`, `none`), modal alignment/borders/titles, popup borders, and outer gaps |
+| **Floating Overlay Widgets** | `bspmux.widget(name, spec)` | Anchor custom clickable HUD pills anywhere on the viewport (`top_right`, `bottom_right`, `top_center`, `abs`, ...) |
 | **Behavior &amp; UI Tuning** | `bspmux.options(tbl)` | Default shell, default layout, master ratio, resize step, popup dimensions, clock/host visibility, auto-revive |
 | **Keybinds &amp; Scratchpad Popups** | `bspmux.bind(combo, target, opts?)` | Floating centered `lazygit`/`btop` popups, command splits, or multi-step Lua callbacks |
 | **Custom Tiling Layouts** | `bspmux.layout(name, fn)` | Write `dwm` Master+Stack, `monocle`, golden-ratio `fibonacci`, 3-column `centered`, or any tiling geometry |
@@ -235,9 +239,99 @@ You can also pass a command string or argv table directly with `mode = "popup"` 
 
 ---
 
-## 6. Reactive Status Bar Widgets (`bspmux.status`)
+## 6. Modular Status Bar, Custom Modules &amp; Floating Widgets
 
-Append dynamic segments to the bottom status bar. Functions receive the live `ctx` table and are refreshed on state changes and on a 500 ms tick. Return either a plain string, `{ text = "...", color = "#RRGGBB" }`, or `""`/`nil` to hide the segment dynamically:
+Customize the entire status bar layout (Waybar-style `left` / `center` / `right` slots at the top, bottom, or hidden) and place floating overlay widgets anywhere on screen. See [`examples/plugins/rice-bar.lua`](../examples/plugins/rice-bar.lua) for a full working example.
+
+### Bar Layout (`bspmux.bar`)
+
+```lua
+bspmux.bar({
+  position  = "top",    -- "bottom" (default) | "top" | "none"
+  separator = "  ",     -- string inserted between non-empty modules
+  padding   = 1,        -- horizontal edge padding in cells
+  left      = { "session", "layout_pill", "toast" },
+  center    = { "workspaces" },
+  right     = { "root", "cwd", "clock" },
+})
+```
+
+**Built-in bar modules:**
+
+| Module | Displays | Interactive |
+|---|---|---|
+| `"session"` | Active session pill | Click opens Session Switcher |
+| `"workspaces"` | Workspace tabs (`1:nvim  2:fish`) | Click switches workspace |
+| `"layout"` | Active non-BSP layout badge (e.g. `master`, `monocle 2/3`) | Click cycles layout |
+| `"root"` | Pinned workspace root (`~/projects/bspmux`) | — |
+| `"cwd"` | Focused pane live working directory | — |
+| `"panes"` | Active workspace pane count (`3 panes`) | — |
+| `"zoom"` | `ZOOM` badge when zoomed | — |
+| `"scroll"` | Scrollback offset (`-42L`) when scrolled | — |
+| `"plugins"` | Segments registered via `bspmux.status(...)` | — |
+| `"toast"` | Transient notifications | — |
+| `"clock"` | Local date &amp; time | — |
+| `"host"` | Machine hostname | — |
+
+### Custom Clickable Modules (`bspmux.module`)
+
+Register a named module (or override any built-in module name) returning a string, a styled span `{ text, fg?, bg?, bold? }`, or an array of styled spans:
+
+```lua
+bspmux.module("layout_pill", {
+  render = function(ctx)
+    return {
+      { text = " " .. ctx.layout .. " ", fg = "#1e1e2e", bg = "#cba6f7", bold = true },
+      { text = " " .. ctx.pane_count .. "p ", fg = "#cdd6f4", bg = "#313244" },
+    }
+  end,
+  on_click = function(ctx)
+    bspmux.cycle_layout()
+  end,
+})
+```
+
+### Global UI Chrome (`bspmux.ui`)
+
+Style dividers, Command Palette / Session Switcher / Prompts, floating popups, and viewport gaps:
+
+```lua
+bspmux.ui({
+  dividers            = "heavy",   -- "thin" | "heavy" | "double" | "dashed" | "none"
+  modal_align         = "top",     -- "center" | "top" | "bottom"
+  modal_border        = "rounded", -- "none" | "rounded" | "sharp"
+  modal_width         = 70,        -- 32..160 columns
+  palette_title       = "bspmux",
+  palette_placeholder = "Search commands, sessions, layouts...",
+  palette_prompt      = "❯ ",
+  popup_border        = "rounded", -- "none" | "rounded" | "sharp"
+  popup_title_bar     = true,      -- show/hide popup top header bar
+  outer_gap_x         = 0,         -- 0..16 horizontal viewport padding
+  outer_gap_y         = 0,         -- 0..8 vertical viewport padding (or `outer_gap = N`)
+})
+```
+
+### Floating Overlay Widgets (`bspmux.widget`)
+
+Place styled, clickable widgets anywhere on the viewport — even when the status bar is hidden (`bar = { position = "none" }`):
+
+```lua
+bspmux.widget("corner_hud", {
+  anchor   = "bottom_right", -- "top_left" | "top_center" | "top_right" | "bottom_left" | "bottom_center" | "bottom_right" | "abs"
+  offset_x = -1,             -- fine-tune column offset (or set `x`, `y` when `anchor = "abs"`)
+  offset_y = 0,
+  render   = function(ctx)
+    return { text = " " .. ctx.session .. " [" .. ctx.layout .. "] ", fg = "#89dceb", bg = "#1e1e2e", bold = true }
+  end,
+  on_click = function()
+    bspmux.cycle_layout()
+  end,
+})
+```
+
+### Quick Status Segments (`bspmux.status`)
+
+For simple additive segments inside the built-in `"plugins"` slot, `bspmux.status(fn_or_str)` continues to work out of the box:
 
 ```lua
 bspmux.status(function(ctx)

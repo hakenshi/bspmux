@@ -49,7 +49,7 @@ test "draw_dividers highlights active pane borders green and connects T-junction
 
 test "draw_status_bar spaces workspaces evenly without exponential drift" {
     let g = terminal.new_grid(80, 10)
-    draw_status_bar(mut g, StatusBarInfo {
+    let _ = draw_status_bar(mut g, StatusBarInfo {
         session_name: "0",
         workspaces: [
             StatusBarWs { number: 1, label: "agy", active: true },
@@ -69,4 +69,71 @@ test "draw_status_bar spaces workspaces evenly without exponential drift" {
     assert terminal.cell_text(g, 7, 9) == "1"
     assert terminal.cell_text(g, 14, 9) == "2"
     assert terminal.cell_text(g, 22, 9) == "3"
+}
+
+test "modular top bar, centered slot, custom module hit regions, heavy dividers, and overlay widgets render cleanly" {
+    let g = terminal.new_grid(80, 12)
+    let area = Rect { x: 0, y: 1, w: 80, h: 11 }
+
+    // Heavy dividers test
+    let t = BspTree.single(1)
+    assert t.auto_split(1, 2, area)
+    let lay = t.layout(area)
+    draw_dividers(mut g, area, lay.dividers, lay.rect_of(1), Theme.default(), .Heavy)
+    let div_x = lay.dividers[0].x
+    assert terminal.unpack_glyph(terminal.cell(g, div_x, 3).a) == 0x2503 // ┃
+
+    // Top bar with centered workspaces & custom module on left
+    let custom_mods = Map.new<str, Vec<StyledSpan>>()
+    custom_mods.insert("pill", [StyledSpan {
+        text: " CUSTOM ",
+        fg: .Some(terminal.rgb(30, 30, 46)),
+        bg: .Some(terminal.rgb(203, 166, 247)),
+        bold: true,
+    }])
+    let bar = BarConfig {
+        position: .Top,
+        separator: "  ",
+        padding: 1,
+        left: ["pill"],
+        center: ["workspaces"],
+        right: ["panes"],
+    }
+    let hits = draw_status_bar(mut g, StatusBarInfo {
+        session_name: "0",
+        workspaces: [StatusBarWs { number: 1, label: "sh", active: true }],
+        workspace_root_short: "",
+        pane_count: 2,
+        zoomed: false,
+        scroll_offset: 0,
+        toast: "",
+        plugin_segments: [],
+        custom_modules: move custom_mods,
+        clock_text: "20:26",
+        hostname: "makima",
+    }, Theme.default(), bar)
+
+    // Top bar is on row 0, custom pill at col 1, hit region registered
+    assert terminal.cell_text(g, 2, 0) == "C"
+    assert hits.len() >= 2
+    let found_pill_hit = false
+    for h in hits {
+        if h.row == 0 && h.kind == (BarHitKind.LuaModule { name: "pill" }) {
+            found_pill_hit = true
+        }
+    }
+    assert found_pill_hit
+
+    // Floating overlay widget anchored bottom_right
+    let whits = draw_overlay_widgets(mut g, area, [WidgetPlacement {
+        name: "hud",
+        anchor: "bottom_right",
+        x: 0,
+        y: 0,
+        offset_x: 0,
+        offset_y: 0,
+        spans: [StyledSpan { text: "HUD", fg: .None, bg: .None, bold: true }],
+    }], Theme.default())
+    assert whits.len() == 1
+    assert terminal.cell_text(g, 77, 11) == "H"
 }

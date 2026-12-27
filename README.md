@@ -76,7 +76,7 @@ Works with zero configuration out of the box. When you want custom themes, behav
 | **Zero-Leader Ergonomics** | Direct `Alt+*` bindings for splits, layout cycling (`Alt+w`), focus, swap, resize, zoom, workspaces, palette, and session switching — `0 ms` Escape latency for editors. |
 | **Multi-Layout Engine** | Built-in `bsp`, `master`, `monocle`, and `fibonacci` layouts saved per workspace — plus custom Lua layouts with automatic Unicode T-junction divider inference. |
 | **Modern Terminal Protocols** | Native Kitty keyboard protocol handling, OSC 52 clipboard passthrough, mouse forwarding &amp; divider drag, and DEC Mode `2048` in-band resize for instant Neovim 0.13 redraws. |
-| **Built-in Lua Plugin System** | Drop scripts in `~/.config/bspmux/plugins/*.lua` with full access to `theme`, `options`, `bind`, `command`, `status`, `on` hooks, and imperative multiplexer actions — zero external runtime dependencies. |
+| **Full Lua UI &amp; Plugin System** | Customize every piece of the UI in Lua: top/bottom/hidden 3-slot modular bar (`left`/`center`/`right`), clickable multi-span modules (`on_click`), divider styles (`thin`/`heavy`/`double`/`dashed`/`none`), modal alignment &amp; rounded/sharp borders, outer gaps, floating overlay widgets, custom layouts, commands, and hooks. |
 | **Crash-Safe Atomic Persistence** | Event-driven atomic temp-file + `rename` JSON snapshots with `/proc` foreground inspection so sessions survive restarts with zero setup. |
 | **Linear Resource Safety** | Every PTY is tracked as a `linear` value in Blood's type system — closing panes reap asynchronously with zero leaked file descriptors or zombie shells. |
 | **Measured Footprint** | **2.63 MB** native binary · **1** shared library (`libc.so.6`) · **3.8 ms** cold start to live prompt · **4.89 MB** idle RSS (1 pane) · **17.2 ms** for 50k VT lines (`AMD Ryzen 7 5700X`, `120×35` PTY). |
@@ -154,19 +154,43 @@ bspmux.theme({
   modal_sel_bg   = "#45475a",
 })
 
--- 2. Behavior & UI options
+-- 2. Full UI styling (dividers, modal alignment/borders, popup borders, outer gaps)
+bspmux.ui({
+  dividers     = "heavy",   -- "thin" | "heavy" | "double" | "dashed" | "none"
+  modal_align  = "center",  -- "center" | "top" | "bottom"
+  modal_border = "rounded", -- "none" | "rounded" | "sharp"
+  popup_border = "rounded",
+})
+
+-- 3. Modular 3-slot bar (top/bottom/none) with clickable custom Lua modules
+bspmux.module("layout_pill", {
+  render = function(ctx)
+    return {
+      { text = " " .. ctx.layout .. " ", fg = "#1e1e2e", bg = "#cba6f7", bold = true },
+      { text = " " .. ctx.pane_count .. "p ", fg = "#cdd6f4", bg = "#313244" },
+    }
+  end,
+  on_click = function() bspmux.cycle_layout() end,
+})
+
+bspmux.bar({
+  position  = "bottom", -- "bottom" | "top" | "none"
+  separator = "  ",
+  left      = { "session", "layout_pill", "toast" },
+  center    = { "workspaces" },
+  right     = { "root", "clock" },
+})
+
+-- 4. Behavior options, scratchpad popups & Lua callback binds
 bspmux.options({
   shell        = "/usr/bin/fish",
   layout       = "bsp",  -- "bsp", "master", "monocle", "fibonacci", or any Lua layout
-  master_ratio = 580,    -- default master width (58%) for master / fibonacci / Lua layouts
-  split_step   = 60,     -- keyboard resize step (Alt+Ctrl+h/j/k/l)
-  status_clock = true,
-  status_host  = false,  -- hide hostname for a cleaner status bar
+  master_ratio = 580,
+  split_step   = 60,
   popup_width  = 86,
   popup_height = 84,
 })
 
--- 3. Scratchpad popups, splits & Lua callback binds
 bspmux.bind("alt+g", "lazygit", { mode = "popup", label = "Lazygit" })
 bspmux.bind("alt+b", "btop",    { mode = "popup", label = "System Monitor" })
 bspmux.bind("alt+n", "nvim")
@@ -176,23 +200,15 @@ bspmux.bind("alt+x", function(ctx)
   bspmux.toast("git status · " .. ctx.cwd)
 end, { label = "Quick Git Status" })
 
--- 4. Custom Command Palette workflow (Alt+Space -> "Dev Layout")
+-- 5. Custom Command Palette workflow (Alt+Space -> "Dev Layout")
 bspmux.command("Dev Layout (Editor + Tests)", function(ctx)
   bspmux.set_layout("master")
   bspmux.split("blood test", { stay = true })
   bspmux.toast("dev workspace ready in " .. ctx.cwd)
 end, { category = "Workflows", detail = "master + test runner" })
-
--- 5. Dynamic status bar widget & lifecycle hook
-bspmux.status(function(ctx)
-  if ctx.pane_count <= 1 then return "" end
-  return { text = ctx.pane_count .. " panes", color = "#89dceb" }
-end)
-
-bspmux.on("layout_change", function(ctx)
-  bspmux.toast("layout -> " .. ctx.layout)
-end)
 ```
+
+See [`examples/plugins/rice-bar.lua`](examples/plugins/rice-bar.lua) for a full top-bar + clickable buttons + floating corner HUD example.
 
 ### Example Plugins: Custom Tiling Layouts (`examples/plugins/`)
 
@@ -282,6 +298,7 @@ bspmux/
 │   └── *_tests.blood      # Unit tests for BSP, /proc, MemFs persistence, Lua & renderer
 ├── examples/
 │   └── plugins/
+│       ├── rice-bar.lua   # Full UI example: top 3-slot bar, clickable pills, heavy dividers & HUD
 │       ├── dwm.lua        # Example Lua plugin: dwm Master + Stack layout
 │       ├── fibonacci.lua  # Example Lua plugin: clockwise golden-ratio Fibonacci spiral
 │       ├── monocle.lua    # Example Lua plugin: full-screen Monocle layout

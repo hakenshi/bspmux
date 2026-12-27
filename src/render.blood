@@ -113,45 +113,79 @@ pub fn blit_pane(mut g: terminal.Grid, pane: Pane, rect: Rect) {
     }
 }
 
-priv fn divider_glyph_for_mask(mask: u8) -> std.text.Char {
+priv fn divider_glyph_for_mask(mask: u8, style: DividerStyle) -> std.text.Char {
     // bit 0 = up, bit 1 = down, bit 2 = left, bit 3 = right
-    let cp: u32 = if mask == 15 {
-        0x253C // ┼
-    } else if mask == 11 {
-        0x251C // ├ (up+down+right)
-    } else if mask == 7 {
-        0x2524 // ┤ (up+down+left)
-    } else if mask == 14 {
-        0x252C // ┬ (down+left+right)
-    } else if mask == 13 {
-        0x2534 // ┴ (up+left+right)
-    } else if (mask & 3) != 0 && (mask & 12) == 0 {
-        0x2502 // │
-    } else if (mask & 12) != 0 && (mask & 3) == 0 {
-        0x2500 // ─
-    } else if mask == 10 {
-        0x250C // ┌
-    } else if mask == 6 {
-        0x2510 // ┐
-    } else if mask == 9 {
-        0x2514 // └
-    } else if mask == 5 {
-        0x2518 // ┘
-    } else {
-        0x2502
+    let cp: u32 = match style {
+        .Heavy => {
+            if mask == 15 { 0x254B } // ╋
+            else if mask == 11 { 0x2523 } // ┣
+            else if mask == 7 { 0x252B } // ┫
+            else if mask == 14 { 0x2533 } // ┳
+            else if mask == 13 { 0x253B } // ┻
+            else if (mask & 3) != 0 && (mask & 12) == 0 { 0x2503 } // ┃
+            else if (mask & 12) != 0 && (mask & 3) == 0 { 0x2501 } // ━
+            else if mask == 10 { 0x250F } // ┏
+            else if mask == 6 { 0x2513 } // ┓
+            else if mask == 9 { 0x2517 } // ┗
+            else if mask == 5 { 0x251B } // ┛
+            else { 0x2503 }
+        }
+        .Double => {
+            if mask == 15 { 0x256C } // ╬
+            else if mask == 11 { 0x2560 } // ╠
+            else if mask == 7 { 0x2563 } // ╣
+            else if mask == 14 { 0x2566 } // ╦
+            else if mask == 13 { 0x2569 } // ╩
+            else if (mask & 3) != 0 && (mask & 12) == 0 { 0x2551 } // ║
+            else if (mask & 12) != 0 && (mask & 3) == 0 { 0x2550 } // ═
+            else if mask == 10 { 0x2554 } // ╔
+            else if mask == 6 { 0x2557 } // ╗
+            else if mask == 9 { 0x255A } // ╚
+            else if mask == 5 { 0x255D } // ╝
+            else { 0x2551 }
+        }
+        .Dashed => {
+            if mask == 15 { 0x253C }
+            else if mask == 11 { 0x251C }
+            else if mask == 7 { 0x2524 }
+            else if mask == 14 { 0x252C }
+            else if mask == 13 { 0x2534 }
+            else if (mask & 3) != 0 && (mask & 12) == 0 { 0x2506 } // ┆
+            else if (mask & 12) != 0 && (mask & 3) == 0 { 0x2504 } // ┄
+            else if mask == 10 { 0x250C }
+            else if mask == 6 { 0x2510 }
+            else if mask == 9 { 0x2514 }
+            else if mask == 5 { 0x2518 }
+            else { 0x2506 }
+        }
+        _ => {
+            if mask == 15 { 0x253C } // ┼
+            else if mask == 11 { 0x251C } // ├
+            else if mask == 7 { 0x2524 } // ┤
+            else if mask == 14 { 0x252C } // ┬
+            else if mask == 13 { 0x2534 } // ┴
+            else if (mask & 3) != 0 && (mask & 12) == 0 { 0x2502 } // │
+            else if (mask & 12) != 0 && (mask & 3) == 0 { 0x2500 } // ─
+            else if mask == 10 { 0x250C } // ┌
+            else if mask == 6 { 0x2510 } // ┐
+            else if mask == 9 { 0x2514 } // └
+            else if mask == 5 { 0x2518 } // ┘
+            else { 0x2502 }
+        }
     }
     std.text.Char.check(cp) ?? std.text.Char('|')
 }
 
-/// Draws thin 1-char box-drawing dividers with proper junctions and green focus highlight.
+/// Draws 1-char box-drawing dividers with proper junctions and active focus highlight.
 pub fn draw_dividers(
     mut g: terminal.Grid,
     area: Rect,
     dividers: [Divider],
     focused_rect: Option<Rect>,
     theme: Theme,
+    style: DividerStyle = .Thin,
 ) {
-    if dividers.len() == 0 || area.w == 0 || area.h == 0 {
+    if style is .None || dividers.len() == 0 || area.w == 0 || area.h == 0 {
         return
     }
     let total = area.w * area.h
@@ -223,9 +257,24 @@ pub fn draw_dividers(
                 .None => false
             }
             let st = if is_active { act_st } else { dim_st }
-            terminal.put_char(mut g, cx, cy, divider_glyph_for_mask(conn), st)
+            terminal.put_char(mut g, cx, cy, divider_glyph_for_mask(conn, style), st)
         }
     }
+}
+
+@derive(Eq, Show)
+pub enum BarHitKind {
+    SessionSwitcher
+    Workspace { number: u64 }
+    CycleLayout
+    LuaModule { name: str }
+}
+
+pub struct BarHitRegion {
+    pub row: u64
+    pub x_start: u64
+    pub x_end: u64
+    pub kind: BarHitKind
 }
 
 pub struct StatusBarWs {
@@ -238,23 +287,49 @@ pub struct StatusBarInfo {
     pub session_name: str
     pub workspaces: Vec<StatusBarWs>
     pub workspace_root_short: str
+    pub focused_cwd_short: str = ""
+    pub pane_count: u64 = 1
     pub layout_badge: str = ""
     pub zoomed: bool
     pub scroll_offset: u64
     pub toast: str
     pub plugin_segments: Vec<StatusSegment>
+    pub custom_modules: Map<str, Vec<StyledSpan>> = Map.new<str, Vec<StyledSpan>>()
     pub clock_text: str
     pub hostname: str
     pub show_clock: bool = true
     pub show_host: bool = true
 }
 
-/// Draws the 1-line Spartan bottom status bar (respecting user Lua theme & plugin segments).
-pub fn draw_status_bar(mut g: terminal.Grid, info: StatusBarInfo, theme: Theme) {
-    if g.rows == 0 || g.cols == 0 {
-        return
+priv struct BarToken {
+    text: str
+    style: terminal.Style
+    hit: Option<BarHitKind>
+}
+
+priv fn text_cols(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() {
+        n += 1
     }
-    let y = g.rows - 1
+    n
+}
+
+priv fn span_style(sp: StyledSpan, default_fg: terminal.Color, default_bg: terminal.Color) -> terminal.Style {
+    let fg = sp.fg ?? default_fg
+    let bg = sp.bg ?? default_bg
+    if sp.bold {
+        terminal.style_full(fg, bg, terminal.ATTR_BOLD)
+    } else {
+        terminal.style_fg_bg(fg, bg)
+    }
+}
+
+priv fn resolve_bar_module(
+    mod_name: str,
+    info: StatusBarInfo,
+    theme: Theme,
+) -> Vec<BarToken> {
     let bg = theme.bar_bg
     let base_st = terminal.style_fg_bg(theme.bar_fg, bg)
     let dim_st = terminal.style_fg_bg(theme.bar_dim, bg)
@@ -266,110 +341,380 @@ pub fn draw_status_bar(mut g: terminal.Grid, info: StatusBarInfo, theme: Theme) 
     let warn_st = terminal.style_full(theme.warn_fg, bg, terminal.ATTR_BOLD)
     let zoom_st = terminal.style_full(theme.border_active, bg, terminal.ATTR_BOLD)
 
+    let out: Vec<BarToken> = []
+
+    // Custom Lua module takes precedence so users can even override built-in modules!
+    if info.custom_modules.get_view(mod_name) is .Some(spans) {
+        for sp in spans {
+            if sp.text.len() > 0 {
+                out.push(BarToken {
+                    text: sp.text.clone(),
+                    style: span_style(sp, theme.bar_fg, bg),
+                    hit: .Some(.LuaModule { name: mod_name.clone() }),
+                })
+            }
+        }
+        return out
+    }
+
+    if mod_name == "session" {
+        out.push(BarToken {
+            text: " ${info.session_name} ",
+            style: sess_st,
+            hit: .Some(.SessionSwitcher),
+        })
+        return out
+    }
+
+    if mod_name == "workspaces" {
+        for i in 0..info.workspaces.len() {
+            if i > 0 {
+                out.push(BarToken { text: "  ", style: base_st, hit: .None })
+            }
+            let num = info.workspaces[i].number
+            let num_s = "${num}"
+            let lbl_s = info.workspaces[i].label
+            let hit: Option<BarHitKind> = .Some(.Workspace { number: num })
+            if info.workspaces[i].active {
+                out.push(BarToken { text: num_s, style: act_num_st, hit: .Some(.Workspace { number: num }) })
+                out.push(BarToken { text: ":", style: sep_st, hit: .Some(.Workspace { number: num }) })
+                out.push(BarToken { text: lbl_s.clone(), style: act_lbl_st, hit })
+            } else {
+                out.push(BarToken { text: "${num_s}:${lbl_s}", style: dim_st, hit })
+            }
+        }
+        return out
+    }
+
+    if mod_name == "layout" {
+        if info.layout_badge.len() > 0 {
+            out.push(BarToken {
+                text: info.layout_badge.clone(),
+                style: zoom_st,
+                hit: .Some(.CycleLayout),
+            })
+        }
+        return out
+    }
+
+    if mod_name == "root" {
+        if info.workspace_root_short.len() > 0 {
+            out.push(BarToken {
+                text: info.workspace_root_short.clone(),
+                style: root_st,
+                hit: .None,
+            })
+        }
+        return out
+    }
+
+    if mod_name == "cwd" {
+        if info.focused_cwd_short.len() > 0 {
+            out.push(BarToken {
+                text: info.focused_cwd_short.clone(),
+                style: root_st,
+                hit: .None,
+            })
+        }
+        return out
+    }
+
+    if mod_name == "panes" {
+        let lbl = if info.pane_count == 1 { "1 pane" } else { "${info.pane_count} panes" }
+        out.push(BarToken { text: lbl, style: dim_st, hit: .None })
+        return out
+    }
+
+    if mod_name == "zoom" {
+        if info.zoomed {
+            out.push(BarToken { text: "ZOOM", style: zoom_st, hit: .None })
+        }
+        return out
+    }
+
+    if mod_name == "scroll" {
+        if info.scroll_offset > 0 {
+            out.push(BarToken { text: "-${info.scroll_offset}L", style: warn_st, hit: .None })
+        }
+        return out
+    }
+
+    if mod_name == "plugins" {
+        for i in 0..info.plugin_segments.len() {
+            if i > 0 {
+                out.push(BarToken { text: "  ·  ", style: sep_st, hit: .None })
+            }
+            let fg = info.plugin_segments[i].color ?? theme.bar_fg
+            out.push(BarToken {
+                text: info.plugin_segments[i].text.clone(),
+                style: terminal.style_fg_bg(fg, bg),
+                hit: .None,
+            })
+        }
+        return out
+    }
+
+    if mod_name == "toast" {
+        if info.toast.len() > 0 {
+            out.push(BarToken { text: info.toast.clone(), style: warn_st, hit: .None })
+        }
+        return out
+    }
+
+    if mod_name == "clock" {
+        if info.show_clock && info.clock_text.len() > 0 {
+            out.push(BarToken { text: info.clock_text.clone(), style: dim_st, hit: .None })
+        }
+        return out
+    }
+
+    if mod_name == "host" {
+        if info.show_host && info.hostname.len() > 0 {
+            out.push(BarToken { text: info.hostname.clone(), style: dim_st, hit: .None })
+        }
+        return out
+    }
+
+    out
+}
+
+priv fn build_slot_tokens(
+    mod_names: [str],
+    info: StatusBarInfo,
+    theme: Theme,
+    separator: str,
+    is_right_slot: bool,
+) -> Vec<BarToken> {
+    let sep_st = terminal.style_fg_bg(theme.border_dim, theme.bar_bg)
+    let out: Vec<BarToken> = []
+    let prev_mod = ""
+    let has_prev = false
+    let default_sep = separator == "  ·  "
+
+    for mname in mod_names {
+        let toks = resolve_bar_module(mname, info, theme)
+        if toks.len() == 0 { continue }
+        if has_prev {
+            let use_sep = if default_sep && prev_mod == "session" && mname == "workspaces" {
+                " │ "
+            } else if default_sep && is_right_slot && prev_mod == "clock" && mname == "host" {
+                "  "
+            } else {
+                separator.clone()
+            }
+            if use_sep.len() > 0 {
+                out.push(BarToken { text: use_sep, style: sep_st, hit: .None })
+            }
+        }
+        for tok in move toks {
+            out.push(move tok)
+        }
+        prev_mod = mname.clone()
+        has_prev = true
+    }
+    out
+}
+
+priv fn tokens_width(toks: [BarToken]) -> u64 {
+    let w: u64 = 0
+    for t in toks {
+        w += text_cols(t.text)
+    }
+    w
+}
+
+priv fn draw_bar_tokens(
+    mut g: terminal.Grid,
+    start_x: u64,
+    limit: u64,
+    y: u64,
+    toks: [BarToken],
+    mut hits: Vec<BarHitRegion>,
+) -> u64 {
+    let x = start_x
+    for t in toks {
+        if x >= limit { break }
+        let x0 = x
+        x = terminal.put_str_clipped(mut g, x, y, limit - x, t.text, t.style)
+        if x > x0 {
+            if t.hit is .Some(kind) {
+                let cloned_kind = match kind {
+                    .SessionSwitcher => BarHitKind.SessionSwitcher
+                    .Workspace { number } => BarHitKind.Workspace { number }
+                    .CycleLayout => BarHitKind.CycleLayout
+                    .LuaModule { name } => BarHitKind.LuaModule { name: name.clone() }
+                }
+                hits.push(BarHitRegion { row: y, x_start: x0, x_end: x, kind: move cloned_kind })
+            }
+        }
+    }
+    x
+}
+
+/// Draws the modular 3-slot status bar (top or bottom) and returns clickable hit regions.
+pub fn draw_status_bar(
+    mut g: terminal.Grid,
+    info: StatusBarInfo,
+    theme: Theme,
+    bar: BarConfig = BarConfig.default(),
+) -> Vec<BarHitRegion> {
+    let hits: Vec<BarHitRegion> = []
+    if g.rows == 0 || g.cols == 0 || bar.position is .None {
+        return hits
+    }
+    let y: u64 = match bar.position {
+        .Top => 0
+        .Bottom => g.rows - 1
+        .None => return hits
+    }
+    let base_st = terminal.style_fg_bg(theme.bar_fg, theme.bar_bg)
     terminal.fill_rect(mut g, terminal.rect(0, y, g.cols, 1), std.text.Char(' '), base_st)
 
-    // Right side: optional clock + optional hostname
-    let right_text = if info.show_clock && info.show_host {
-        "${info.clock_text}  ${info.hostname} "
-    } else if info.show_clock {
-        "${info.clock_text} "
-    } else if info.show_host {
-        "${info.hostname} "
+    let pad = if bar.padding * 2 < g.cols { bar.padding } else { 0 }
+    let left_toks = build_slot_tokens(bar.left, info, theme, bar.separator, false)
+    let center_toks = build_slot_tokens(bar.center, info, theme, bar.separator, false)
+    let right_toks = build_slot_tokens(bar.right, info, theme, bar.separator, true)
+
+    let right_w = tokens_width(right_toks)
+    let right_x = if right_w > 0 && g.cols > right_w + pad {
+        g.cols - pad - right_w
     } else {
-        ""
+        g.cols
     }
-    let right_w = right_text.len()
-    let right_x = if right_w > 0 && g.cols > right_w + 2 { g.cols - right_w } else { g.cols }
-    if right_x < g.cols && right_w > 0 {
-        let _ = terminal.put_str_clipped(mut g, right_x, y, g.cols - right_x, right_text, dim_st)
+    if right_w > 0 && right_x < g.cols {
+        let _ = draw_bar_tokens(mut g, right_x, g.cols - pad, y, right_toks, mut hits)
     }
 
-    let limit = if right_x > 2 { right_x - 2 } else { 0 }
-    let x: u64 = 1
-
-    // Session badge: " 0 "
-    let sess_txt = " ${info.session_name} "
-    if x < limit {
-        x = terminal.put_str_clipped(mut g, x, y, limit - x, sess_txt, sess_st)
-    }
-    if x + 3 < limit {
-        x = terminal.put_str_clipped(mut g, x, y, limit - x, " │ ", sep_st)
-    }
-
-    // Workspaces with crisp uniform 2-space spacing: "1:agy  2:fish  3:nvim"
-    for i in 0..info.workspaces.len() {
-        if x >= limit { break }
-        if i > 0 {
-            if x + 2 < limit {
-                x += 2
-            } else {
-                break
+    let center_w = tokens_width(center_toks)
+    let left_limit = if right_x > 2 { right_x - 2 } else { right_x }
+    if center_w > 0 && center_w + 4 < g.cols {
+        let cx = (g.cols - center_w) / 2
+        if cx + center_w <= left_limit {
+            let _ = draw_bar_tokens(mut g, cx, cx + center_w, y, center_toks, mut hits)
+            if cx > pad + 2 {
+                left_limit = cx - 2
             }
         }
-        let num_s = "${info.workspaces[i].number}"
-        let lbl_s = info.workspaces[i].label
-        if info.workspaces[i].active {
-            x = terminal.put_str_clipped(mut g, x, y, limit - x, num_s, act_num_st)
-            if x < limit {
-                x = terminal.put_str_clipped(mut g, x, y, limit - x, ":", sep_st)
-            }
-            if x < limit {
-                x = terminal.put_str_clipped(mut g, x, y, limit - x, lbl_s, act_lbl_st)
-            }
+    }
+
+    if left_toks.len() > 0 && pad < left_limit {
+        let _ = draw_bar_tokens(mut g, pad, left_limit, y, left_toks, mut hits)
+    }
+    hits
+}
+
+/// Draws custom Lua floating overlay widgets anchored anywhere on screen.
+pub fn draw_overlay_widgets(
+    mut g: terminal.Grid,
+    area: Rect,
+    widgets: [WidgetPlacement],
+    theme: Theme,
+) -> Vec<BarHitRegion> {
+    let hits: Vec<BarHitRegion> = []
+    if area.w == 0 || area.h == 0 || widgets.len() == 0 {
+        return hits
+    }
+    for w in widgets {
+        let total_w: u64 = 0
+        for sp in w.spans {
+            total_w += text_cols(sp.text)
+        }
+        if total_w == 0 { continue }
+
+        let base_x: i64 = if w.anchor == "top_left" || w.anchor == "bottom_left" {
+            area.x.to_i64()
+        } else if w.anchor == "top_center" || w.anchor == "bottom_center" {
+            area.x.to_i64() + ((if area.w > total_w { area.w - total_w } else { 0 }) / 2).to_i64()
+        } else if w.anchor == "abs" {
+            w.x.to_i64()
         } else {
-            x = terminal.put_str_clipped(mut g, x, y, limit - x, "${num_s}:${lbl_s}", dim_st)
+            // top_right / bottom_right
+            area.x.to_i64() + (if area.w > total_w { area.w - total_w } else { 0 }).to_i64()
+        }
+
+        let base_y: i64 = if w.anchor == "bottom_left" || w.anchor == "bottom_center" || w.anchor == "bottom_right" {
+            (area.y + area.h - 1).to_i64()
+        } else if w.anchor == "abs" {
+            w.y.to_i64()
+        } else {
+            area.y.to_i64()
+        }
+
+        let fx = base_x + w.offset_x
+        let fy = base_y + w.offset_y
+        if fy < 0 || fy.to_u64() >= g.rows { continue }
+        let rx: u64 = if fx < 0 { 0 } else { fx.to_u64() }
+        let ry: u64 = fy.to_u64()
+        if rx >= g.cols { continue }
+
+        let cur_x = rx
+        for sp in w.spans {
+            if cur_x >= g.cols { break }
+            let st = span_style(sp, theme.modal_fg, theme.modal_bg)
+            cur_x = terminal.put_str_clipped(mut g, cur_x, ry, g.cols - cur_x, sp.text, st)
+        }
+        if cur_x > rx {
+            hits.push(BarHitRegion {
+                row: ry,
+                x_start: rx,
+                x_end: cur_x,
+                kind: .LuaModule { name: "widget:${w.name}" },
+            })
         }
     }
+    hits
+}
 
-    // Optional layout indicator (shown when workspace uses a non-default layout)
-    if info.layout_badge.len() > 0 && x + 5 < limit {
-        x = terminal.put_str_clipped(mut g, x, y, limit - x, "  ·  ", sep_st)
-        if x < limit {
-            x = terminal.put_str_clipped(mut g, x, y, limit - x, info.layout_badge, zoom_st)
-        }
+priv fn draw_box_border(
+    mut g: terminal.Grid,
+    r: Rect,
+    border: BorderStyle,
+    fg: terminal.Color,
+    bg: terminal.Color,
+) {
+    if border is .None || r.w < 2 || r.h < 2 {
+        return
     }
+    let st = terminal.style_fg_bg(fg, bg)
+    let tl = match border { .Rounded => std.text.Char(0x256D), _ => std.text.Char(0x250C) } // ╭ / ┌
+    let tr = match border { .Rounded => std.text.Char(0x256E), _ => std.text.Char(0x2510) } // ╮ / ┐
+    let bl = match border { .Rounded => std.text.Char(0x2570), _ => std.text.Char(0x2514) } // ╰ / └
+    let br = match border { .Rounded => std.text.Char(0x256F), _ => std.text.Char(0x2518) } // ╯ / ┘
+    let hz = std.text.Char(0x2500) // ─
+    let vt = std.text.Char(0x2502) // │
 
-    // Optional workspace root indicator
-    if info.workspace_root_short.len() > 0 && x + 5 < limit {
-        x = terminal.put_str_clipped(mut g, x, y, limit - x, "  ·  ", sep_st)
-        if x < limit {
-            x = terminal.put_str_clipped(mut g, x, y, limit - x, info.workspace_root_short, root_st)
-        }
+    let x0 = r.x
+    let y0 = r.y
+    let x1 = r.x + r.w - 1
+    let y1 = r.y + r.h - 1
+    terminal.put_char(mut g, x0, y0, tl, st)
+    terminal.put_char(mut g, x1, y0, tr, st)
+    terminal.put_char(mut g, x0, y1, bl, st)
+    terminal.put_char(mut g, x1, y1, br, st)
+    for x in (x0 + 1)..x1 {
+        terminal.put_char(mut g, x, y0, hz, st)
+        terminal.put_char(mut g, x, y1, hz, st)
     }
-
-    if info.zoomed && x + 6 < limit {
-        x = terminal.put_str_clipped(mut g, x, y, limit - x, "  ZOOM", zoom_st)
-    }
-
-    if info.scroll_offset > 0 && x + 8 < limit {
-        let sc = "  -${info.scroll_offset}L"
-        x = terminal.put_str_clipped(mut g, x, y, limit - x, sc, warn_st)
-    }
-
-    // Dynamic Lua plugin status segments
-    for seg in info.plugin_segments {
-        if x + 5 >= limit { break }
-        x = terminal.put_str_clipped(mut g, x, y, limit - x, "  ·  ", sep_st)
-        if x < limit {
-            let seg_fg = seg.color ?? theme.bar_fg
-            let seg_st = terminal.style_fg_bg(seg_fg, bg)
-            x = terminal.put_str_clipped(mut g, x, y, limit - x, seg.text, seg_st)
-        }
-    }
-
-    if info.toast.len() > 0 && x + 5 < limit {
-        let toast_txt = "  ·  ${info.toast}"
-        let _ = terminal.put_str_clipped(mut g, x, y, limit - x, toast_txt, warn_st)
+    for y in (y0 + 1)..y1 {
+        terminal.put_char(mut g, x0, y, vt, st)
+        terminal.put_char(mut g, x1, y, vt, st)
     }
 }
 
-/// Draws a clean flat elevated card surface (no drop shadow).
-priv fn draw_elevated_card(mut g: terminal.Grid, r: Rect, theme: Theme) {
+/// Draws a clean flat elevated card surface with optional border style.
+priv fn draw_elevated_card(
+    mut g: terminal.Grid,
+    r: Rect,
+    theme: Theme,
+    border: BorderStyle = .None,
+    border_fg: terminal.Color = terminal.rgb(66, 71, 84),
+) {
     if r.w < 2 || r.h < 2 {
         return
     }
     let bg_st = terminal.style_fg_bg(theme.modal_fg, theme.modal_bg)
     terminal.fill_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), std.text.Char(' '), bg_st)
+    draw_box_border(mut g, r, border, border_fg, theme.modal_bg)
 }
 
 /// Computes the outer and inner rectangles of a centered popup terminal pane.
@@ -400,23 +745,27 @@ pub fn draw_popup_pane(
     w_pct: u64,
     h_pct: u64,
     theme: Theme,
+    ui_cfg: UiConfig = UiConfig {},
 ) -> Rect {
     let rects = popup_rects(area, w_pct, h_pct)
     let outer = rects.0
     let inner = rects.1
-    draw_elevated_card(mut g, outer, theme)
+    draw_elevated_card(mut g, outer, theme, ui_cfg.popup_border, theme.border_active)
 
-    if outer.w > 8 && outer.h >= 3 {
+    if ui_cfg.popup_title_bar && outer.w > 8 && outer.h >= 3 {
+        let title_y = if ui_cfg.popup_border is .None { outer.y } else { outer.y + 1 }
+        let title_x = if ui_cfg.popup_border is .None { outer.x } else { outer.x + 1 }
+        let title_w = if ui_cfg.popup_border is .None { outer.w } else { outer.w - 2 }
         let bar_st = terminal.style_fg_bg(theme.modal_muted, theme.modal_foot_bg)
         let title_st = terminal.style_full(theme.modal_fg, theme.modal_foot_bg, terminal.ATTR_BOLD)
         let dot_st = terminal.style_full(theme.border_active, theme.modal_foot_bg, terminal.ATTR_BOLD)
-        terminal.fill_rect(mut g, terminal.rect(outer.x, outer.y, outer.w, 1), std.text.Char(' '), bar_st)
-        let _ = terminal.put_str_clipped(mut g, outer.x + 2, outer.y, 2, "● ", dot_st)
+        terminal.fill_rect(mut g, terminal.rect(title_x, title_y, title_w, 1), std.text.Char(' '), bar_st)
+        let _ = terminal.put_str_clipped(mut g, title_x + 2, title_y, 2, "● ", dot_st)
         let hint = "Alt+q close"
-        let max_t = if outer.w > hint.len() + 8 { outer.w - hint.len() - 8 } else { 4 }
-        let _ = terminal.put_str_fit(mut g, outer.x + 4, outer.y, max_t, label, title_st, .Right)
-        if outer.w > hint.len() + 4 {
-            let _ = terminal.put_str_clipped(mut g, outer.x + outer.w - hint.len() - 2, outer.y, hint.len(), hint, bar_st)
+        let max_t = if title_w > hint.len() + 8 { title_w - hint.len() - 8 } else { 4 }
+        let _ = terminal.put_str_fit(mut g, title_x + 4, title_y, max_t, label, title_st, .Right)
+        if title_w > hint.len() + 4 {
+            let _ = terminal.put_str_clipped(mut g, title_x + title_w - hint.len() - 2, title_y, hint.len(), hint, bar_st)
         }
     }
     blit_pane(mut g, pane, inner)
@@ -446,6 +795,7 @@ pub fn draw_palette_modal(
     items: [PaletteItem],
     filtered: [u64],
     theme: Theme,
+    ui_cfg: UiConfig = UiConfig {},
 ) -> (u64, u64) {
     // Build visual rows (inserting clean section headers when categories change).
     let rows_plan: Vec<PaletteRow> = []
@@ -467,7 +817,7 @@ pub fn draw_palette_modal(
         rows_plan.push(PaletteRow.Item { filtered_pos: fi, item_idx: idx })
     }
 
-    let max_w: u64 = 64
+    let max_w: u64 = if ui_cfg.modal_width >= 32 { ui_cfg.modal_width } else { 64 }
     let w = if area.w > max_w + 6 { max_w } else if area.w > 12 { area.w - 6 } else { area.w }
     let max_list_h: u64 = if area.h > 18 { 14 } else if area.h > 11 { area.h - 9 } else { 4 }
     let list_h = if rows_plan.len() == 0 {
@@ -480,7 +830,11 @@ pub fn draw_palette_modal(
     let raw_h = list_h + 7
     let h = if raw_h > area.h { area.h } else { raw_h }
     let x = area.x + (area.w - w) / 2
-    let y = area.y + (area.h - h) / 2
+    let y = match ui_cfg.modal_align {
+        .Top => if area.h > h + 1 { area.y + 1 } else { area.y }
+        .Bottom => if area.h > h + 1 { area.y + area.h - h - 1 } else { area.y }
+        .Center => area.y + (area.h - h) / 2
+    }
     let box_r = Rect { x, y, w, h }
 
     let bg = theme.modal_bg
@@ -498,14 +852,14 @@ pub fn draw_palette_modal(
     let foot_st = terminal.style_fg_bg(theme.modal_faint, theme.modal_foot_bg)
     let foot_key_st = terminal.style_fg_bg(theme.modal_muted, theme.modal_foot_bg)
 
-    draw_elevated_card(mut g, box_r, theme)
+    draw_elevated_card(mut g, box_r, theme, ui_cfg.modal_border, theme.border_dim)
     if w < 14 || h < 7 {
         return (x + 2, y + 2)
     }
 
     // Row y+1: Header ("Commands" / "Sessions" + subtle "esc" on right)
     let hd_y = y + 1
-    let header = if sessions_only { "Sessions" } else { "Commands" }
+    let header = if sessions_only { "Sessions" } else { ui_cfg.palette_title.clone() }
     let _ = terminal.put_str_clipped(mut g, x + 3, hd_y, w - 10, header, title_st)
     let _ = terminal.put_str_clipped(mut g, x + w - 6, hd_y, 3, "esc", faint_st)
 
@@ -513,12 +867,17 @@ pub fn draw_palette_modal(
     let in_y = y + 3
     let in_w = w - 6
     terminal.fill_rect(mut g, terminal.rect(x + 3, in_y, in_w, 1), std.text.Char(' '), input_st)
-    let q_x = x + 4
-    let q_max = if in_w > 2 { in_w - 2 } else { 0 }
+    let prompt_x = x + 4
+    let q_x = if ui_cfg.palette_prompt.len() > 0 && in_w > ui_cfg.palette_prompt.len() + 4 {
+        terminal.put_str_clipped(mut g, prompt_x, in_y, in_w - 2, ui_cfg.palette_prompt, terminal.style_full(theme.border_active, theme.modal_input_bg, terminal.ATTR_BOLD))
+    } else {
+        prompt_x
+    }
+    let q_max = if x + 3 + in_w > q_x + 1 { x + 3 + in_w - q_x - 1 } else { 0 }
     let end_x = if query.len() > 0 {
         terminal.put_str_clipped(mut g, q_x, in_y, q_max, query, input_st)
     } else {
-        let ph = if sessions_only { "Filter sessions..." } else { "Search..." }
+        let ph = if sessions_only { "Filter sessions..." } else { ui_cfg.palette_placeholder.clone() }
         let _ = terminal.put_str_clipped(mut g, q_x, in_y, q_max, ph, ph_st)
         q_x
     }
@@ -578,9 +937,11 @@ pub fn draw_palette_modal(
         }
     }
 
-    // Bottom footer strip (distinct subtle surface, zero border lines)
-    let foot_y = y + h - 1
-    terminal.fill_rect(mut g, terminal.rect(x, foot_y, w, 1), std.text.Char(' '), foot_st)
+    // Bottom footer strip (inset by 1 if modal has a box border)
+    let foot_y = if ui_cfg.modal_border is .None { y + h - 1 } else { y + h - 2 }
+    let foot_x = if ui_cfg.modal_border is .None { x } else { x + 1 }
+    let foot_w = if ui_cfg.modal_border is .None { w } else { w - 2 }
+    terminal.fill_rect(mut g, terminal.rect(foot_x, foot_y, foot_w, 1), std.text.Char(' '), foot_st)
     let fx = x + 3
     let flim = x + w - 3
     if sessions_only {
@@ -603,7 +964,7 @@ pub fn draw_palette_modal(
     (cur_x, in_y)
 }
 
-/// Draws a sleek borderless elevated single-line input prompt modal (Rename / Set Root).
+/// Draws a sleek elevated single-line input prompt modal (Rename / Set Root).
 pub fn draw_prompt_modal(
     mut g: terminal.Grid,
     area: Rect,
@@ -611,12 +972,17 @@ pub fn draw_prompt_modal(
     hint: str,
     value: str,
     theme: Theme,
+    ui_cfg: UiConfig = UiConfig {},
 ) -> (u64, u64) {
     let max_w: u64 = 58
     let w = if area.w > max_w + 6 { max_w } else if area.w > 12 { area.w - 6 } else { area.w }
     let h: u64 = if area.h >= 8 { 8 } else { area.h }
     let x = area.x + (area.w - w) / 2
-    let y = area.y + (area.h - h) / 2
+    let y = match ui_cfg.modal_align {
+        .Top => if area.h > h + 1 { area.y + 1 } else { area.y }
+        .Bottom => if area.h > h + 1 { area.y + area.h - h - 1 } else { area.y }
+        .Center => area.y + (area.h - h) / 2
+    }
     let box_r = Rect { x, y, w, h }
 
     let bg = theme.modal_bg
@@ -628,7 +994,7 @@ pub fn draw_prompt_modal(
     let foot_st = terminal.style_fg_bg(theme.modal_faint, theme.modal_foot_bg)
     let foot_key_st = terminal.style_fg_bg(theme.modal_muted, theme.modal_foot_bg)
 
-    draw_elevated_card(mut g, box_r, theme)
+    draw_elevated_card(mut g, box_r, theme, ui_cfg.modal_border, theme.border_dim)
     if w < 14 || h < 6 {
         return (x + 2, y + 2)
     }
@@ -653,8 +1019,10 @@ pub fn draw_prompt_modal(
     }
 
     // Bottom footer strip
-    let foot_y = y + h - 1
-    terminal.fill_rect(mut g, terminal.rect(x, foot_y, w, 1), std.text.Char(' '), foot_st)
+    let foot_y = if ui_cfg.modal_border is .None { y + h - 1 } else { y + h - 2 }
+    let foot_x = if ui_cfg.modal_border is .None { x } else { x + 1 }
+    let foot_w = if ui_cfg.modal_border is .None { w } else { w - 2 }
+    terminal.fill_rect(mut g, terminal.rect(foot_x, foot_y, foot_w, 1), std.text.Char(' '), foot_st)
     let fx = x + 3
     let flim = x + w - 3
     fx = put_seg(mut g, fx, flim, foot_y, "enter", foot_key_st)

@@ -196,3 +196,95 @@ end)
     assert mono_lay.rect_of(20) == .Some(area)
     assert mono_lay.dividers.len() == 0
 }
+
+test "Lua UI, modular bar, clickable modules, and floating widgets parse and evaluate" {
+    let lua_src = """
+bspmux.bar({
+    position = "top",
+    separator = "  ",
+    padding = 2,
+    left = { "session", "mode_btn" },
+    center = { "workspaces" },
+    right = { "cwd", "clock" },
+})
+
+bspmux.ui({
+    dividers = "heavy",
+    modal_align = "top",
+    modal_border = "rounded",
+    modal_width = 72,
+    palette_title = "Launcher",
+    popup_border = "sharp",
+    outer_gap_x = 1,
+    outer_gap_y = 1,
+})
+
+bspmux.module("mode_btn", {
+    render = function(ctx)
+        return {
+            { text = " " .. ctx.layout .. " ", fg = "#1e1e2e", bg = "#cba6f7", bold = true },
+            { text = " " .. ctx.pane_count .. "p ", fg = "#cdd6f4", bg = "#313244" },
+        }
+    end,
+    on_click = function(ctx)
+        bspmux.cycle_layout()
+        bspmux.toast("clicked " .. ctx.layout)
+    end,
+})
+
+bspmux.widget("corner_hud", {
+    anchor = "bottom_right",
+    offset_x = -1,
+    render = function(ctx)
+        return { text = " HUD:" .. ctx.session .. " ", fg = "#89dceb", bg = "#1e1e2e", bold = true }
+    end,
+})
+"""
+    let loaded = eval_lua_with_plugins(lua_src, [])
+    let cfg = loaded.0
+    let rt = loaded.1
+    assert cfg.error == .None
+    assert cfg.bar.position == .Top
+    assert cfg.bar.padding == 2
+    assert cfg.bar.left == ["session", "mode_btn"]
+    assert cfg.bar.center == ["workspaces"]
+    assert cfg.bar.right == ["cwd", "clock"]
+    assert cfg.ui.dividers == .Heavy
+    assert cfg.ui.modal_align == .Top
+    assert cfg.ui.modal_border == .Rounded
+    assert cfg.ui.modal_width == 72
+    assert cfg.ui.palette_title == "Launcher"
+    assert cfg.ui.popup_border == .Sharp
+    assert cfg.ui.outer_gap_x == 1
+    assert cfg.ui.outer_gap_y == 1
+    assert cfg.custom_modules == ["mode_btn"]
+    assert cfg.has_widgets
+
+    let ctx = LuaContext {
+        session: "dev",
+        workspace: 1,
+        workspace_name: "nvim",
+        workspace_root: "/proj",
+        layout: "master",
+        cwd: "/proj",
+        pane_count: 3,
+        cols: 100,
+        rows: 30,
+    }
+    let mods = rt.eval_modules(ctx)
+    let .Some(spans) = mods.get_view("mode_btn") else { assert false }
+    assert spans.len() == 2
+    assert spans[0].text == " master "
+    assert spans[0].bold
+    assert spans[1].text == " 3p "
+
+    let click_res = rt.click_module("mode_btn", ctx)
+    assert click_res.1 == .None
+    assert click_res.0.len() == 2
+
+    let widgets = rt.eval_widgets(ctx)
+    assert widgets.len() == 1
+    assert widgets[0].name == "corner_hud"
+    assert widgets[0].anchor == "bottom_right"
+    assert widgets[0].spans[0].text == " HUD:dev "
+}
