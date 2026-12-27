@@ -24,4 +24,9 @@ test "translate_terminal_key maps common keys and modifiers" {
     }
     assert k3.key == .Char('a')
     assert k3.text == "a"
+
+    // Standalone Kitty modifier keys (CapsLock, Left/Right Shift, Ctrl, Alt) must not emit text.
+    assert translate_terminal_key(57358, 0, terminal.KEY_PRESS, 57358) == .None
+    assert translate_terminal_key(57441, terminal.MOD_SHIFT, terminal.KEY_PRESS, 57441) == .None
+    assert translate_terminal_key(57447, terminal.MOD_SHIFT, terminal.KEY_PRESS, 57447) == .None
 }

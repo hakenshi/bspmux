@@ -839,10 +839,8 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
                 break
             }
         }
-        let detail = if is_cur {
-            "active · ${ws_count} ws"
-        } else if is_live {
-            "live · ${ws_count} ws"
+        let detail = if is_live {
+            "${ws_count} ws"
         } else {
             "saved"
         }
@@ -850,7 +848,7 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
             category: "Session",
             title: sname.clone(),
             detail,
-            shortcut: if is_cur { "*" } else { "" },
+            shortcut: if is_cur { "active" } else { "" },
             action: .SwitchSession { name: sname.clone() },
         })
     }
@@ -884,7 +882,7 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
     items.push(PaletteItem {
         category: "Session",
         title: "Rename session",
-        detail: cur_sess,
+        detail: "",
         shortcut: "",
         action: .RenameSession,
     })
@@ -969,7 +967,7 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
         items.push(PaletteItem {
             category: "Bind",
             title: app.config.binds[i].label.clone(),
-            detail: "${mode_lbl} · ${app.config.binds[i].cmd_str}",
+            detail: mode_lbl,
             shortcut: app.config.binds[i].combo_str.clone(),
             action: .RunUserBind { index: i },
         })
@@ -1524,23 +1522,23 @@ pub fn App.handle_mouse_event(
 
     // Click on bottom status bar -> switch workspace or open session switcher!
     if row >= area.h && kind == terminal.MOUSE_PRESS && button == 0 {
-        let sess_w = app.sessions[app.active_session_idx].name.len() + 2
-        if col < sess_w {
+        let sess_start: u64 = 1
+        let sess_end = sess_start + app.sessions[app.active_session_idx].name.len() + 2
+        if col >= sess_start && col < sess_end {
             app.overlay = Overlay.Palette { query: "", selected: 0, sessions_only: true }
             app.needs_render = true
             return
         }
-        let x = sess_w + 1
+        let x = sess_end + 3 // " │ "
         for ws in app.sessions[app.active_session_idx].workspaces {
             let lbl = app.workspace_label(ws)
-            let is_act = ws.number == app.sessions[app.active_session_idx].active_workspace
-            let tab_w = "${ws.number}:${lbl}".len() + (if is_act { 1 } else { 0 }) + 2
+            let tab_w = "${ws.number}:${lbl}".len()
             if col >= x && col < x + tab_w {
                 let target_num = ws.number
                 app.switch_workspace(mut poller, target_num, now_ns)
                 return
             }
-            x += tab_w
+            x += tab_w + 2
         }
         return
     }

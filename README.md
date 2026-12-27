@@ -13,9 +13,9 @@
 
 <br>
 
-![bspmux kinetic demo rendered with Bloodshot](docs/demo.gif)
+![bspmux real terminal demo](docs/demo.gif)
 
-<sub>Motion graphic rendered with <a href="https://github.com/anomalyco/bloodshot">Bloodshot</a> — Blood's code-first film &amp; motion-graphics engine.</sub>
+<sub>Real live capture of <code>bspmux</code> running Neovim, Fish, <code>blood test</code>, BSP splits, workspace root, Command Palette, and Lua popup binds.</sub>
 
 </div>
 
@@ -40,15 +40,11 @@
 
 ---
 
-## Live Preview
+## Screenshots
 
-<div align="center">
-
-![bspmux running live in Hyprland with Neovim](docs/screenshot.jpg)
-
-<sub>Spartan 1-line bottom status bar (`0  1:bspmux*`) with full terminal transparency and zero wasted chrome.</sub>
-
-</div>
+| BSP Auto-Tiling &amp; Status Bar | OpenCode-style Command Palette (`Alt+Space`) |
+|---|---|
+| ![bspmux 3-pane BSP tiling](docs/screenshot-tiling.png) | ![bspmux Command Palette](docs/screenshot-palette.png) |
 
 ---
 
@@ -157,9 +153,9 @@ bspmux/
 │   ├── app.blood          # Multi-session state machine & non-blocking pane teardown
 │   └── *_tests.blood      # Unit tests for BSP, /proc, MemFs persistence, Lua & renderer
 └── docs/
-    ├── demo.gif           # Kinetic demo rendered with Bloodshot
-    ├── hero.png           # 720p showcase frame rendered with Bloodshot
-    └── screenshot.jpg     # Live capture on Hyprland + Neovim
+    ├── demo.gif               # Real live PTY recording of bspmux
+    ├── screenshot-tiling.png  # Real capture: 3-pane BSP layout & status bar
+    └── screenshot-palette.png # Real capture: fuzzy Command Palette (`Alt+Space`)
 ```
 
 ---

@@ -316,6 +316,10 @@ pub fn translate_terminal_key(code: u32, mods: u8, kind: u8, key: u32) -> Option
     } else if code >= terminal.KEY_F1 && code < terminal.KEY_F1 + 35 {
         let fnum = (code - terminal.KEY_F1 + 1).to_u8()
         .Some(.F(fnum))
+    } else if (code >= 0xE000 && code <= 0xF8FF) || (code >= 0xD800 && code <= 0xDFFF) || code >= 0xF0000 {
+        // Ignore Kitty standalone modifier / Private Use Area functional keys
+        // (CapsLock=57358, LShift=57441, RShift=57447, Ctrl, Alt, Super, etc.).
+        .None
     } else if code > 0 && code <= 0x10FFFF {
         let eff_code = if key > 0 && (vmods.ctrl || vmods.alt) { key } else { code }
         .Some(.Char(eff_code))

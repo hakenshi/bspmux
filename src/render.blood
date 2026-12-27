@@ -241,16 +241,18 @@ pub struct StatusBarInfo {
     pub hostname: str
 }
 
-/// Draws the 1-line Spartan bottom status bar.
+/// Draws the 1-line Spartan bottom status bar (transparent background so it blends into any terminal).
 pub fn draw_status_bar(mut g: terminal.Grid, info: StatusBarInfo) {
     if g.rows == 0 || g.cols == 0 {
         return
     }
     let y = g.rows - 1
-    let bg = color_bar_bg()
+    let bg = terminal.Color.Default
     let base_st = terminal.style_fg_bg(color_bar_fg(), bg)
     let dim_st = terminal.style_fg_bg(color_bar_dim(), bg)
-    let act_ws_st = terminal.style_full(color_bar_active_fg(), bg, terminal.ATTR_BOLD)
+    let sep_st = terminal.style_fg_bg(color_border_dim(), bg)
+    let act_num_st = terminal.style_full(color_border_active(), bg, terminal.ATTR_BOLD)
+    let act_lbl_st = terminal.style_full(color_bar_active_fg(), bg, terminal.ATTR_BOLD)
     let sess_st = terminal.style_full(color_session_fg(), color_session_bg(), terminal.ATTR_BOLD)
     let root_st = terminal.style_fg_bg(color_root_fg(), bg)
     let warn_st = terminal.style_full(color_warn_fg(), bg, terminal.ATTR_BOLD)
@@ -258,50 +260,70 @@ pub fn draw_status_bar(mut g: terminal.Grid, info: StatusBarInfo) {
 
     terminal.fill_rect(mut g, terminal.rect(0, y, g.cols, 1), std.text.Char(' '), base_st)
 
-    // Right side: "<Mon DD HH:MM> <hostname> "
-    let right_text = "${info.clock_text} ${info.hostname} "
+    // Right side: "Dec 27 18:18  makima "
+    let right_text = "${info.clock_text}  ${info.hostname} "
     let right_w = right_text.len()
     let right_x = if g.cols > right_w + 2 { g.cols - right_w } else { g.cols }
     if right_x < g.cols {
         let _ = terminal.put_str_clipped(mut g, right_x, y, g.cols - right_x, right_text, dim_st)
     }
 
-    let limit = if right_x > 1 { right_x - 1 } else { 0 }
-    let x: u64 = 0
+    let limit = if right_x > 2 { right_x - 2 } else { 0 }
+    let x: u64 = 1
 
     // Session badge: " 0 "
     let sess_txt = " ${info.session_name} "
     if x < limit {
-        x += terminal.put_str_clipped(mut g, x, y, limit - x, sess_txt, sess_st)
+        x = terminal.put_str_clipped(mut g, x, y, limit - x, sess_txt, sess_st)
     }
-    x += 1
+    if x + 3 < limit {
+        x = terminal.put_str_clipped(mut g, x, y, limit - x, " │ ", sep_st)
+    }
 
-    // Workspaces: " 1:fish*  2:nvim "
-    for ws in info.workspaces {
+    // Workspaces with crisp uniform 2-space spacing: "1:agy  2:fish  3:nvim"
+    for i in 0..info.workspaces.len() {
         if x >= limit { break }
-        let marker = if ws.active { "*" } else { "" }
-        let tab = "${ws.number}:${ws.label}${marker}  "
-        let st = if ws.active { act_ws_st } else { dim_st }
-        x += terminal.put_str_clipped(mut g, x, y, limit - x, tab, st)
+        if i > 0 {
+            if x + 2 < limit {
+                x += 2
+            } else {
+                break
+            }
+        }
+        let num_s = "${info.workspaces[i].number}"
+        let lbl_s = info.workspaces[i].label
+        if info.workspaces[i].active {
+            x = terminal.put_str_clipped(mut g, x, y, limit - x, num_s, act_num_st)
+            if x < limit {
+                x = terminal.put_str_clipped(mut g, x, y, limit - x, ":", sep_st)
+            }
+            if x < limit {
+                x = terminal.put_str_clipped(mut g, x, y, limit - x, lbl_s, act_lbl_st)
+            }
+        } else {
+            x = terminal.put_str_clipped(mut g, x, y, limit - x, "${num_s}:${lbl_s}", dim_st)
+        }
     }
 
     // Optional workspace root indicator
-    if info.workspace_root_short.len() > 0 && x + 4 < limit {
-        let root_txt = "[${info.workspace_root_short}] "
-        x += terminal.put_str_clipped(mut g, x, y, limit - x, root_txt, root_st)
+    if info.workspace_root_short.len() > 0 && x + 5 < limit {
+        x = terminal.put_str_clipped(mut g, x, y, limit - x, "  ·  ", sep_st)
+        if x < limit {
+            x = terminal.put_str_clipped(mut g, x, y, limit - x, info.workspace_root_short, root_st)
+        }
     }
 
     if info.zoomed && x + 6 < limit {
-        x += terminal.put_str_clipped(mut g, x, y, limit - x, "[ZOOM] ", zoom_st)
+        x = terminal.put_str_clipped(mut g, x, y, limit - x, "  ZOOM", zoom_st)
     }
 
-    if info.scroll_offset > 0 && x + 10 < limit {
-        let sc = "[SCROLL -${info.scroll_offset}] "
-        x += terminal.put_str_clipped(mut g, x, y, limit - x, sc, warn_st)
+    if info.scroll_offset > 0 && x + 8 < limit {
+        let sc = "  -${info.scroll_offset}L"
+        x = terminal.put_str_clipped(mut g, x, y, limit - x, sc, warn_st)
     }
 
-    if info.toast.len() > 0 && x + 4 < limit {
-        let toast_txt = " · ${info.toast}"
+    if info.toast.len() > 0 && x + 5 < limit {
+        let toast_txt = "  ·  ${info.toast}"
         let _ = terminal.put_str_clipped(mut g, x, y, limit - x, toast_txt, warn_st)
     }
 }
@@ -433,14 +455,14 @@ pub fn draw_palette_modal(
     let _ = terminal.put_str_clipped(mut g, x + 2, in_y, 2, "> ", prompt_st)
     let q_x = x + 4
     let q_max = if in_w > 2 { in_w - 2 } else { 0 }
-    let written = if query.len() > 0 {
+    let end_x = if query.len() > 0 {
         terminal.put_str_clipped(mut g, q_x, in_y, q_max, query, input_st)
     } else {
         let ph = if sessions_only { "Filter sessions..." } else { "Search sessions, workspaces, actions..." }
         let _ = terminal.put_str_clipped(mut g, q_x, in_y, q_max, ph, terminal.style_fg_bg(color_modal_muted(), color_modal_input_bg()))
-        0
+        q_x
     }
-    let cur_x = if q_x + written < x + w - 2 { q_x + written } else { x + w - 2 }
+    let cur_x = if end_x < x + w - 2 { end_x } else { x + w - 2 }
 
     // Items list (starts at y + 4)
     let list_y = y + 4
@@ -466,10 +488,10 @@ pub fn draw_palette_modal(
 
             let inner_right = x + w - 2
             let sc_len = items[item_idx].shortcut.len()
-            let content_right = if sc_len > 0 && inner_right > x + 6 + sc_len {
+            let content_right = if sc_len > 0 && inner_right > x + 8 + sc_len {
                 let sc_x = inner_right - sc_len
                 let _ = terminal.put_str_clipped(mut g, sc_x, ry, sc_len, items[item_idx].shortcut, row_mut)
-                sc_x - 1
+                sc_x - 2
             } else {
                 inner_right
             }
@@ -486,22 +508,21 @@ pub fn draw_palette_modal(
             }
 
             if cx < content_right {
-                let tw = terminal.put_str_clipped(mut g, cx, ry, content_right - cx, items[item_idx].title, row_st)
-                cx += tw
+                cx = terminal.put_str_fit(mut g, cx, ry, content_right - cx, items[item_idx].title, row_st, .Right)
             }
-            if items[item_idx].detail.len() > 0 && cx + 2 < content_right {
+            if items[item_idx].detail.len() > 0 && cx + 8 < content_right {
                 let det = "  ${items[item_idx].detail}"
-                let _ = terminal.put_str_clipped(mut g, cx, ry, content_right - cx, det, row_mut)
+                let _ = terminal.put_str_fit(mut g, cx, ry, content_right - cx, det, row_mut, .Right)
             }
         }
     }
 
-    // Footer legend
+    // Footer legend (universal glyphs, zero missing-font boxes)
     let foot_y = y + final_h - 1
     let footer = if sessions_only {
-        " ↑↓ select  ↵ switch  ^n new  ^r rename  ^d delete "
+        " up/down select  enter switch  ^n new  ^r rename  ^d delete "
     } else {
-        " ↑↓ select  ↵ run  esc close "
+        " up/down select  enter run  esc close "
     }
     let _ = terminal.put_str_clipped(mut g, x + 2, foot_y, w - 4, footer, muted_st)
     let _ = accent_st
@@ -544,13 +565,13 @@ pub fn draw_prompt_modal(
     let _ = terminal.put_str_clipped(mut g, x + 2, in_y, 2, "> ", prompt_st)
     let v_x = x + 4
     let v_max = if in_w > 2 { in_w - 2 } else { 0 }
-    let written = terminal.put_str_clipped(mut g, v_x, in_y, v_max, value, input_st)
-    let cur_x = if v_x + written < x + w - 2 { v_x + written } else { x + w - 2 }
+    let end_x = terminal.put_str_clipped(mut g, v_x, in_y, v_max, value, input_st)
+    let cur_x = if end_x < x + w - 2 { end_x } else { x + w - 2 }
 
     if hint.len() > 0 && h >= 6 {
         let _ = terminal.put_str_clipped(mut g, x + 2, y + 4, w - 4, hint, muted_st)
     }
-    let _ = terminal.put_str_clipped(mut g, x + 2, y + h - 1, w - 4, " ↵ confirm  ^u clear  esc cancel ", muted_st)
+    let _ = terminal.put_str_clipped(mut g, x + 2, y + h - 1, w - 4, " enter confirm  ^u clear  esc cancel ", muted_st)
     (cur_x, in_y)
 }
 
