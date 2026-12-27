@@ -14,6 +14,8 @@ pub enum PaletteAction {
     AutoSplit
     ToggleZoom
     ClosePane
+    SetLayout { name: str }
+    CycleLayout
     ReloadConfig
     RunUserBind { index: u64 }
     RunPluginCommand { index: u64 }

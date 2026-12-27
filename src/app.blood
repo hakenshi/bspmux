@@ -4,6 +4,8 @@ pub struct Workspace {
     pub number: u64
     pub name: str
     pub root: str
+    pub layout: str
+    pub master_ratio: u64
     pub tree: BspTree
     pub focused_pane: u64
     pub zoomed: bool
@@ -61,12 +63,14 @@ pub fn App.lua_context(app: App) -> LuaContext {
     let ws_num: u64 = 1
     let ws_name = ""
     let ws_root = ""
+    let ws_layout = "bsp"
     let pane_count: u64 = 0
     if app.active_ws_idx() is .Some(wi) {
         let s_idx = app.active_session_idx
         ws_num = app.sessions[s_idx].workspaces[wi].number
         ws_name = app.workspace_label(app.sessions[s_idx].workspaces[wi])
         ws_root = app.sessions[s_idx].workspaces[wi].root.clone()
+        ws_layout = app.sessions[s_idx].workspaces[wi].layout.clone()
         pane_count = app.sessions[s_idx].workspaces[wi].tree.pane_count()
     }
     let cwd = if app.focused_pane_id() is .Some(pid) {
@@ -83,11 +87,94 @@ pub fn App.lua_context(app: App) -> LuaContext {
         workspace: ws_num,
         workspace_name: ws_name,
         workspace_root: ws_root,
+        layout: ws_layout,
         cwd,
         pane_count,
         cols: app.cols,
         rows: app.rows,
     }
+}
+
+/// Returns all available layout names (built-ins + Lua plugin layouts, deduplicated).
+pub fn App.available_layouts(app: App) -> Vec<str> {
+    let names = builtin_layout_names()
+    for cl in app.config.custom_layouts {
+        if !names.contains(cl) {
+            names.push(cl.clone())
+        }
+    }
+    names
+}
+
+/// Computes the active geometry for a workspace, supporting built-in and Lua plugin layouts.
+pub fn App.compute_workspace_layout(mut app: App, s_idx: u64, w_idx: u64, area: Rect) -> TreeLayout {
+    let lay_name = app.sessions[s_idx].workspaces[w_idx].layout.clone()
+    let master_ratio = app.sessions[s_idx].workspaces[w_idx].master_ratio
+    let fp = app.sessions[s_idx].workspaces[w_idx].focused_pane
+    let pane_ids = app.sessions[s_idx].workspaces[w_idx].tree.pane_ids()
+
+    // Custom Lua layout takes priority so plugins can add or even override built-in layouts.
+    if app.config.custom_layouts.contains(lay_name) {
+        if app.lua_rt.eval_layout(lay_name, pane_ids, fp, area, master_ratio) is .Some(custom_lay) {
+            return move custom_lay
+        }
+    }
+
+    if lay_name == "master" {
+        return layout_master(pane_ids, area, master_ratio)
+    }
+    if lay_name == "monocle" {
+        return layout_monocle(pane_ids, fp, area)
+    }
+    if lay_name == "fibonacci" {
+        return layout_fibonacci(pane_ids, area, master_ratio)
+    }
+    app.sessions[s_idx].workspaces[w_idx].tree.layout(area)
+}
+
+pub fn App.set_active_layout(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    name: str,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    let .Some(wi) = app.active_ws_idx() else { return }
+    let s_idx = app.active_session_idx
+    let avail = app.available_layouts()
+    if !avail.contains(name) {
+        app.set_toast("unknown layout: ${name}", now_ns)
+        return
+    }
+    app.sessions[s_idx].workspaces[wi].layout = name.clone()
+    app.sessions[s_idx].workspaces[wi].zoomed = false
+    app.sync_active_layout_sizes()
+    app.save_now()
+    app.refresh_plugin_status()
+    app.set_toast("layout: ${name}", now_ns)
+    app.emit_lua_event(mut poller, "layout_change", now_ns)
+}
+
+pub fn App.cycle_active_layout(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    let .Some(wi) = app.active_ws_idx() else { return }
+    let s_idx = app.active_session_idx
+    let cur = app.sessions[s_idx].workspaces[wi].layout.clone()
+    let avail = app.available_layouts()
+    if avail.len() == 0 {
+        return
+    }
+    let next_idx: u64 = 0
+    for i in 0..avail.len() {
+        if avail[i] == cur {
+            next_idx = (i + 1) % avail.len()
+            break
+        }
+    }
+    let next_name = avail[next_idx].clone()
+    app.set_active_layout(mut poller, next_name, now_ns)
 }
 
 pub fn App.refresh_plugin_status(mut app: App) {
@@ -163,6 +250,8 @@ pub fn App.apply_lua_actions(
                     }
                 }
             }
+            .SetLayout { name } => app.set_active_layout(mut poller, name, now_ns)
+            .CycleLayout => app.cycle_active_layout(mut poller, now_ns)
             .ReloadConfig => app.reload_config(mut poller, now_ns)
             .Quit => {
                 app.save_now()
@@ -379,7 +468,7 @@ pub fn App.sync_active_layout_sizes(mut app: App) needs { pty.PtySys, std.os.Lib
         }
         return
     }
-    let lay = app.sessions[s_idx].workspaces[w_idx].tree.layout(area)
+    let lay = app.compute_workspace_layout(s_idx, w_idx, area)
     for lr in lay.leaves {
         if app.find_pane_idx(lr.pane_id) is .Some(p_idx) {
             app.panes[p_idx].resize(lr.rect.w, lr.rect.h)
@@ -414,6 +503,8 @@ pub fn App.snapshot_session(mut app: App, s_idx: u64) -> SavedSession needs { st
         let num = app.sessions[s_idx].workspaces[wi].number
         let wname = app.sessions[s_idx].workspaces[wi].name.clone()
         let root = app.sessions[s_idx].workspaces[wi].root.clone()
+        let layout = app.sessions[s_idx].workspaces[wi].layout.clone()
+        let master_ratio = app.sessions[s_idx].workspaces[wi].master_ratio
         let fp = app.sessions[s_idx].workspaces[wi].focused_pane
         let zoomed = app.sessions[s_idx].workspaces[wi].zoomed
         let tree_saved = tree_to_saved(app.sessions[s_idx].workspaces[wi].tree)
@@ -437,6 +528,8 @@ pub fn App.snapshot_session(mut app: App, s_idx: u64) -> SavedSession needs { st
             number: num,
             name: move wname,
             root: move root,
+            layout: move layout,
+            master_ratio,
             focused_pane: fp,
             zoomed,
             tree_root: tree_saved.0,
@@ -562,10 +655,18 @@ pub fn App.restore_or_create_session(
             }
             let new_tree = BspTree { nodes: move remapped_nodes, root: old_tree.root }
             let new_focus = id_map.lookup(sw.focused_pane) ?? (new_tree.first_pane() ?? 0)
+            let ws_layout = if sw.layout.len() > 0 { sw.layout.clone() } else { app.config.options.default_layout.clone() }
+            let ws_ratio = if sw.master_ratio >= RATIO_MIN && sw.master_ratio <= RATIO_MAX {
+                sw.master_ratio
+            } else {
+                app.config.options.master_ratio
+            }
             live_ws.push(Workspace {
                 number: sw.number,
                 name: sw.name.clone(),
                 root: sw.root.clone(),
+                layout: move ws_layout,
+                master_ratio: ws_ratio,
                 tree: move new_tree,
                 focused_pane: new_focus,
                 zoomed: sw.zoomed,
@@ -592,6 +693,8 @@ pub fn App.restore_or_create_session(
         number: 1,
         name: "",
         root: "",
+        layout: app.config.options.default_layout.clone(),
+        master_ratio: app.config.options.master_ratio,
         tree: BspTree.single(pid),
         focused_pane: pid,
         zoomed: false,
@@ -817,6 +920,8 @@ pub fn App.switch_workspace(
                 number: num,
                 name: "",
                 root: "",
+                layout: app.config.options.default_layout.clone(),
+                master_ratio: app.config.options.master_ratio,
                 tree: BspTree.single(new_pid),
                 focused_pane: new_pid,
                 zoomed: false,
@@ -885,6 +990,8 @@ pub fn App.move_pane_to_workspace(
                 number: dest_num,
                 name: "",
                 root: "",
+                layout: app.config.options.default_layout.clone(),
+                master_ratio: app.config.options.master_ratio,
                 tree: BspTree.single(pid),
                 focused_pane: pid,
                 zoomed: false,
@@ -1113,6 +1220,32 @@ pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem
         })
     }
 
+    // Layout actions
+    let cur_layout = if app.active_ws_idx() is .Some(wi) {
+        app.sessions[app.active_session_idx].workspaces[wi].layout.clone()
+    } else {
+        "bsp"
+    }
+    items.push(PaletteItem {
+        category: "Layouts",
+        title: "Cycle layout",
+        detail: cur_layout.clone(),
+        shortcut: "Alt+w",
+        action: .CycleLayout,
+    })
+    let avail_layouts = app.available_layouts()
+    for lname in avail_layouts {
+        let is_cur = lname == cur_layout
+        let is_lua = app.config.custom_layouts.contains(lname)
+        items.push(PaletteItem {
+            category: "Layouts",
+            title: "Layout: ${lname}",
+            detail: if is_lua { "lua plugin" } else { "built-in" },
+            shortcut: if is_cur { "active" } else { "" },
+            action: .SetLayout { name: lname.clone() },
+        })
+    }
+
     // Pane actions
     items.push(PaletteItem {
         category: "Pane",
@@ -1299,6 +1432,8 @@ pub fn App.execute_palette_action(
         .AutoSplit => app.do_auto_split(mut poller, "", [], "", false, now_ns)
         .ToggleZoom => app.toggle_zoom()
         .ClosePane => app.close_focused_pane(mut poller, now_ns)
+        .SetLayout { name } => app.set_active_layout(mut poller, name, now_ns)
+        .CycleLayout => app.cycle_active_layout(mut poller, now_ns)
         .ReloadConfig => app.reload_config(mut poller, now_ns)
         .RunUserBind { index } => app.run_user_bind(mut poller, index, now_ns)
         .RunPluginCommand { index } => app.run_plugin_command(mut poller, index, now_ns)
@@ -1630,6 +1765,11 @@ pub fn App.handle_key_event(
                 app.toggle_zoom()
                 return
             }
+            // Alt+w -> Cycle auto-tiling layout (bsp -> master -> monocle -> fibonacci -> Lua plugins)
+            if lc == 'w' && !has_ctrl && !has_shift {
+                app.cycle_active_layout(mut poller, now_ns)
+                return
+            }
             // Alt+PgUp / Alt+PgDn -> Scrollback
             if code == terminal.KEY_PAGE_UP && !has_ctrl {
                 if app.focused_pane_id() is .Some(pid) {
@@ -1655,17 +1795,49 @@ pub fn App.handle_key_event(
                 let s_idx = app.active_session_idx
                 let area = app.pane_area()
                 let fp = app.sessions[s_idx].workspaces[wi].focused_pane
+                let lay_name = app.sessions[s_idx].workspaces[wi].layout.clone()
+                let is_bsp = lay_name == "bsp" && !app.config.custom_layouts.contains("bsp")
                 if has_ctrl {
                     let step = app.config.options.split_step
-                    if app.sessions[s_idx].workspaces[wi].tree.resize_pane(fp, dir, step) {
-                        app.sync_active_layout_sizes()
-                        app.schedule_debounced_save(now_ns)
-                        app.needs_render = true
+                    if is_bsp {
+                        if app.sessions[s_idx].workspaces[wi].tree.resize_pane(fp, dir, step) {
+                            app.sync_active_layout_sizes()
+                            app.schedule_debounced_save(now_ns)
+                            app.needs_render = true
+                        }
+                    } else {
+                        let cur_r = app.sessions[s_idx].workspaces[wi].master_ratio
+                        let next_r = match dir {
+                            .Right | .Down => if cur_r + step <= RATIO_MAX { cur_r + step } else { RATIO_MAX }
+                            .Left | .Up => if cur_r > RATIO_MIN + step { cur_r - step } else { RATIO_MIN }
+                        }
+                        if next_r != cur_r {
+                            app.sessions[s_idx].workspaces[wi].master_ratio = next_r
+                            app.sync_active_layout_sizes()
+                            app.schedule_debounced_save(now_ns)
+                            app.needs_render = true
+                        }
                     }
                     return
                 }
+                let lay = app.compute_workspace_layout(s_idx, wi, area)
+                let pids = app.sessions[s_idx].workspaces[wi].tree.pane_ids()
+                let target_nb: Option<u64> = if lay.leaves.len() <= 1 && pids.len() > 1 {
+                    // Single-pane layout (e.g. monocle): cycle prev/next pane in workspace!
+                    let cur_pos: u64 = 0
+                    for i in 0..pids.len() {
+                        if pids[i] == fp { cur_pos = i; break }
+                    }
+                    let next_pos = match dir {
+                        .Left | .Up => if cur_pos > 0 { cur_pos - 1 } else { pids.len() - 1 }
+                        .Right | .Down => (cur_pos + 1) % pids.len()
+                    }
+                    .Some(pids[next_pos])
+                } else {
+                    lay.neighbor_of(fp, dir)
+                }
                 if has_shift {
-                    if app.sessions[s_idx].workspaces[wi].tree.neighbor(fp, dir, area) is .Some(nb) {
+                    if target_nb is .Some(nb) {
                         if app.sessions[s_idx].workspaces[wi].tree.swap(fp, nb) {
                             app.sync_active_layout_sizes()
                             app.save_now()
@@ -1675,8 +1847,11 @@ pub fn App.handle_key_event(
                     return
                 }
                 if !app.sessions[s_idx].workspaces[wi].zoomed {
-                    if app.sessions[s_idx].workspaces[wi].tree.neighbor(fp, dir, area) is .Some(nb) {
+                    if target_nb is .Some(nb) {
                         app.focus_pane(nb)
+                        if lay.leaves.len() <= 1 {
+                            app.sync_active_layout_sizes()
+                        }
                     }
                 }
                 return
@@ -1742,8 +1917,21 @@ pub fn App.handle_mouse_event(
         }
         if kind == terminal.MOUSE_DRAG || kind == terminal.MOUSE_MOVE {
             if app.active_ws_idx() is .Some(wi) {
+                let s_idx = app.active_session_idx
                 let area = app.pane_area()
-                if app.sessions[app.active_session_idx].workspaces[wi].tree.resize_divider_to_pos(split_node, area, col, row) {
+                if split_node == MASTER_DIVIDER_NODE {
+                    if area.w >= 3 {
+                        let avail = area.w - 1
+                        let rel = if col <= area.x { 1 } else if col >= area.x + avail { avail - 1 } else { col - area.x }
+                        let next_r = clamp_ratio((rel * 1000) / avail)
+                        if next_r != app.sessions[s_idx].workspaces[wi].master_ratio {
+                            app.sessions[s_idx].workspaces[wi].master_ratio = next_r
+                            app.sync_active_layout_sizes()
+                            app.schedule_debounced_save(now_ns)
+                            app.needs_render = true
+                        }
+                    }
+                } else if app.sessions[s_idx].workspaces[wi].tree.resize_divider_to_pos(split_node, area, col, row) {
                     app.sync_active_layout_sizes()
                     app.schedule_debounced_save(now_ns)
                     app.needs_render = true
@@ -1810,16 +1998,19 @@ pub fn App.handle_mouse_event(
         return
     }
 
+    let lay = app.compute_workspace_layout(s_idx, wi, area)
+
     // Border hit -> begin drag resize on left press.
     if kind == terminal.MOUSE_PRESS && button == 0 {
-        if app.sessions[s_idx].workspaces[wi].tree.hit_divider(area, col, row) is .Some(div_node) {
-            app.dragging_divider = .Some(div_node)
-            return
+        if lay.hit_divider(col, row) is .Some(div_node) {
+            if div_node == MASTER_DIVIDER_NODE || div_node < MASTER_DIVIDER_NODE {
+                app.dragging_divider = .Some(div_node)
+                return
+            }
         }
     }
 
     // Pane hit -> focus on press, forward mouse or scrollback.
-    let lay = app.sessions[s_idx].workspaces[wi].tree.layout(area)
     for lr in lay.leaves {
         if lr.rect.contains(col, row) {
             if kind == terminal.MOUSE_PRESS && button == 0 {
@@ -1899,6 +2090,7 @@ pub fn App.render(
     let active_scroll: u64 = 0
     let active_zoomed = false
     let active_root = ""
+    let active_layout_badge = ""
 
     if app.active_ws_idx() is .Some(wi) {
         let s_idx = app.active_session_idx
@@ -1906,6 +2098,8 @@ pub fn App.render(
         let raw_root = app.sessions[s_idx].workspaces[wi].root.clone()
         active_root = if raw_root.len() > 0 { shorten_home(raw_root, app.home) } else { "" }
         let fp = app.sessions[s_idx].workspaces[wi].focused_pane
+        let ws_lay_name = app.sessions[s_idx].workspaces[wi].layout.clone()
+        let ws_pids = app.sessions[s_idx].workspaces[wi].tree.pane_ids()
 
         if active_zoomed {
             if app.find_pane_idx(fp) is .Some(pi) {
@@ -1920,7 +2114,18 @@ pub fn App.render(
                 }
             }
         } else {
-            let lay = app.sessions[s_idx].workspaces[wi].tree.layout(area)
+            let lay = app.compute_workspace_layout(s_idx, wi, area)
+            if ws_lay_name != "bsp" {
+                if lay.leaves.len() == 1 && ws_pids.len() > 1 {
+                    let pos: u64 = 1
+                    for i in 0..ws_pids.len() {
+                        if ws_pids[i] == fp { pos = i + 1; break }
+                    }
+                    active_layout_badge = "${ws_lay_name} ${pos}/${ws_pids.len()}"
+                } else {
+                    active_layout_badge = ws_lay_name.clone()
+                }
+            }
             let focused_rect = lay.rect_of(fp)
             for lr in lay.leaves {
                 if app.find_pane_idx(lr.pane_id) is .Some(pi) {
@@ -1987,6 +2192,7 @@ pub fn App.render(
             session_name: app.sessions[s_idx].name.clone(),
             workspaces: move ws_tabs,
             workspace_root_short: active_root,
+            layout_badge: active_layout_badge,
             zoomed: active_zoomed,
             scroll_offset: active_scroll,
             toast: active_toast,

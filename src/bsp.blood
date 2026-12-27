@@ -444,9 +444,8 @@ priv fn range_overlap(a0: u64, a1: u64, b0: u64, b1: u64) -> u64 {
     if hi > lo { hi - lo } else { 0 }
 }
 
-/// Finds the best adjacent pane in `dir` from `pane_id`.
-pub fn BspTree.neighbor(t: BspTree, pane_id: u64, dir: NavDir, area: Rect) -> Option<u64> {
-    let lay = t.layout(area)
+/// Finds the best adjacent pane in `dir` from `pane_id` within any `TreeLayout`.
+pub fn TreeLayout.neighbor_of(lay: TreeLayout, pane_id: u64, dir: NavDir) -> Option<u64> {
     let .Some(cur) = lay.rect_of(pane_id) else {
         return .None
     }
@@ -504,6 +503,11 @@ pub fn BspTree.neighbor(t: BspTree, pane_id: u64, dir: NavDir, area: Rect) -> Op
         }
     }
     best_id
+}
+
+/// Finds the best adjacent pane in `dir` from `pane_id`.
+pub fn BspTree.neighbor(t: BspTree, pane_id: u64, dir: NavDir, area: Rect) -> Option<u64> {
+    t.layout(area).neighbor_of(pane_id, dir)
 }
 
 pub fn BspTree.swap(mut t: BspTree, a: u64, b: u64) -> bool {
@@ -671,8 +675,7 @@ pub fn BspTree.resize_divider_to_pos(
     true
 }
 
-pub fn BspTree.hit_pane(t: BspTree, area: Rect, col: u64, row: u64) -> Option<u64> {
-    let lay = t.layout(area)
+pub fn TreeLayout.hit_pane(lay: TreeLayout, col: u64, row: u64) -> Option<u64> {
     for lr in lay.leaves {
         if lr.rect.contains(col, row) {
             return .Some(lr.pane_id)
@@ -681,12 +684,231 @@ pub fn BspTree.hit_pane(t: BspTree, area: Rect, col: u64, row: u64) -> Option<u6
     .None
 }
 
-pub fn BspTree.hit_divider(t: BspTree, area: Rect, col: u64, row: u64) -> Option<u64> {
-    let lay = t.layout(area)
+pub fn TreeLayout.hit_divider(lay: TreeLayout, col: u64, row: u64) -> Option<u64> {
     for d in lay.dividers {
         if d.contains(col, row) {
             return .Some(d.split_node)
         }
     }
     .None
+}
+
+pub fn BspTree.hit_pane(t: BspTree, area: Rect, col: u64, row: u64) -> Option<u64> {
+    t.layout(area).hit_pane(col, row)
+}
+
+pub fn BspTree.hit_divider(t: BspTree, area: Rect, col: u64, row: u64) -> Option<u64> {
+    t.layout(area).hit_divider(col, row)
+}
+
+/// Sentinel divider node ID used for dragging the primary split in non-BSP layouts (e.g. `master`).
+pub const MASTER_DIVIDER_NODE: u64 = 1000000
+
+/// Built-in auto-tiling layout names in cycle order.
+pub fn builtin_layout_names() -> Vec<str> {
+    ["bsp", "master", "monocle", "fibonacci"]
+}
+
+priv fn slice_contains_u64(xs: [u64], target: u64) -> bool {
+    for x in xs {
+        if x == target { return true }
+    }
+    false
+}
+
+/// Computes a dwm-style Master + Stack layout: pane 0 on the left (`master_ratio`),
+/// remaining panes stacked evenly on the right.
+pub fn layout_master(pane_ids: [u64], area: Rect, master_ratio: u64) -> TreeLayout {
+    let leaves: Vec<LeafRect> = []
+    let dividers: Vec<Divider> = []
+    let n = pane_ids.len()
+    if n == 0 || area.w == 0 || area.h == 0 {
+        return TreeLayout { leaves, dividers }
+    }
+    if n == 1 {
+        leaves.push(LeafRect { pane_id: pane_ids[0], rect: area })
+        return TreeLayout { leaves, dividers }
+    }
+    let ratio = clamp_ratio(master_ratio)
+    let parts = split_rects(area, SplitDir.Vertical, ratio)
+    let master_r = parts.0
+    let div_opt = parts.1
+    let stack_r = parts.2
+    leaves.push(LeafRect { pane_id: pane_ids[0], rect: master_r })
+    if div_opt is .Some(d) {
+        dividers.push(Divider {
+            split_node: MASTER_DIVIDER_NODE,
+            dir: d.dir,
+            x: d.x,
+            y: d.y,
+            len: d.len,
+        })
+    }
+    let stack_n = n - 1
+    let rem = stack_r
+    for i in 0..stack_n {
+        let pid = pane_ids[i + 1]
+        let left_cnt = stack_n - i
+        if left_cnt == 1 || rem.h < 3 {
+            leaves.push(LeafRect { pane_id: pid, rect: rem })
+            break
+        }
+        let avail = rem.h - (left_cnt - 1)
+        let h = if avail / left_cnt > 0 { avail / left_cnt } else { 1 }
+        let slot = Rect { x: rem.x, y: rem.y, w: rem.w, h }
+        leaves.push(LeafRect { pane_id: pid, rect: slot })
+        let div_y = rem.y + h
+        if div_y < rem.y + rem.h {
+            dividers.push(Divider {
+                split_node: MASTER_DIVIDER_NODE + 1 + i,
+                dir: SplitDir.Horizontal,
+                x: rem.x,
+                y: div_y,
+                len: rem.w,
+            })
+        }
+        let next_y = div_y + 1
+        let next_h = if rem.y + rem.h > next_y { rem.y + rem.h - next_y } else { 0 }
+        rem = Rect { x: rem.x, y: next_y, w: rem.w, h: next_h }
+    }
+    TreeLayout { leaves, dividers }
+}
+
+/// Computes a Monocle layout where only the focused pane is shown full-screen.
+pub fn layout_monocle(pane_ids: [u64], focused: u64, area: Rect) -> TreeLayout {
+    let leaves: Vec<LeafRect> = []
+    let dividers: Vec<Divider> = []
+    if pane_ids.len() == 0 || area.w == 0 || area.h == 0 {
+        return TreeLayout { leaves, dividers }
+    }
+    let target = if slice_contains_u64(pane_ids, focused) { focused } else { pane_ids[0] }
+    leaves.push(LeafRect { pane_id: target, rect: area })
+    TreeLayout { leaves, dividers }
+}
+
+/// Computes a Fibonacci / Dwindle spiral layout (`V -> H -> V -> H` alternating splits).
+pub fn layout_fibonacci(pane_ids: [u64], area: Rect, first_ratio: u64) -> TreeLayout {
+    let leaves: Vec<LeafRect> = []
+    let dividers: Vec<Divider> = []
+    let n = pane_ids.len()
+    if n == 0 || area.w == 0 || area.h == 0 {
+        return TreeLayout { leaves, dividers }
+    }
+    let rem = area
+    for i in 0..n {
+        let pid = pane_ids[i]
+        if i + 1 == n {
+            leaves.push(LeafRect { pane_id: pid, rect: rem })
+            break
+        }
+        let dir = if i % 2 == 0 { SplitDir.Vertical } else { SplitDir.Horizontal }
+        let ratio = if i == 0 { clamp_ratio(first_ratio) } else { RATIO_DEFAULT }
+        let parts = split_rects(rem, dir, ratio)
+        let first_r = parts.0
+        let div_opt = parts.1
+        let rest_r = parts.2
+        leaves.push(LeafRect { pane_id: pid, rect: first_r })
+        if div_opt is .Some(d) {
+            dividers.push(Divider {
+                split_node: MASTER_DIVIDER_NODE + i,
+                dir: d.dir,
+                x: d.x,
+                y: d.y,
+                len: d.len,
+            })
+        }
+        rem = rest_r
+    }
+    TreeLayout { leaves, dividers }
+}
+
+/// Automatically infers 1-cell Unicode dividers between adjacent rectangles
+/// (used for custom Lua layouts returned by `bspmux.layout(name, fn)`).
+pub fn infer_dividers(leaves: [LeafRect], area: Rect) -> Vec<Divider> {
+    let dividers: Vec<Divider> = []
+    let n = leaves.len()
+    if n < 2 {
+        return dividers
+    }
+    for i in 0..n {
+        let a = leaves[i].rect
+        if a.w == 0 || a.h == 0 { continue }
+        for j in 0..n {
+            if i == j { continue }
+            let b = leaves[j].rect
+            if b.w == 0 || b.h == 0 { continue }
+            // Vertical gap of 1 cell between `a` (left) and `b` (right)
+            if a.x + a.w + 1 == b.x {
+                let y0 = if a.y > b.y { a.y } else { b.y }
+                let y1_a = a.y + a.h
+                let y1_b = b.y + b.h
+                let y1 = if y1_a < y1_b { y1_a } else { y1_b }
+                if y1 > y0 {
+                    dividers.push(Divider {
+                        split_node: MASTER_DIVIDER_NODE + dividers.len(),
+                        dir: SplitDir.Vertical,
+                        x: a.x + a.w,
+                        y: y0,
+                        len: y1 - y0,
+                    })
+                }
+            }
+            // Horizontal gap of 1 cell between `a` (top) and `b` (bottom)
+            if a.y + a.h + 1 == b.y {
+                let x0 = if a.x > b.x { a.x } else { b.x }
+                let x1_a = a.x + a.w
+                let x1_b = b.x + b.w
+                let x1 = if x1_a < x1_b { x1_a } else { x1_b }
+                if x1 > x0 {
+                    dividers.push(Divider {
+                        split_node: MASTER_DIVIDER_NODE + dividers.len(),
+                        dir: SplitDir.Horizontal,
+                        x: x0,
+                        y: a.y + a.h,
+                        len: x1 - x0,
+                    })
+                }
+            }
+        }
+    }
+    // Fill any isolated 1x1 junction cells where a vertical divider stops 1 cell before a horizontal divider
+    let base_len = dividers.len()
+    for i in 0..base_len {
+        let d = dividers[i]
+        match d.dir {
+            .Vertical => {
+                let y_above = if d.y > area.y { d.y - 1 } else { d.y }
+                if y_above < d.y && !rect_list_covers(leaves, d.x, y_above) {
+                    dividers.push(Divider {
+                        split_node: d.split_node,
+                        dir: SplitDir.Vertical,
+                        x: d.x,
+                        y: y_above,
+                        len: 1,
+                    })
+                }
+                let y_below = d.y + d.len
+                if y_below < area.y + area.h && !rect_list_covers(leaves, d.x, y_below) {
+                    dividers.push(Divider {
+                        split_node: d.split_node,
+                        dir: SplitDir.Vertical,
+                        x: d.x,
+                        y: y_below,
+                        len: 1,
+                    })
+                }
+            }
+            .Horizontal => ()
+        }
+    }
+    dividers
+}
+
+priv fn rect_list_covers(leaves: [LeafRect], col: u64, row: u64) -> bool {
+    for lr in leaves {
+        if lr.rect.contains(col, row) {
+            return true
+        }
+    }
+    false
 }

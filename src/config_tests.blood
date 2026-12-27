@@ -103,6 +103,7 @@ end)
         workspace: 2,
         workspace_name: "api",
         workspace_root: "/proj",
+        layout: "bsp",
         cwd: "/proj",
         pane_count: 3,
         cols: 120,
@@ -137,4 +138,61 @@ test "load_config_and_plugins auto-discovers plugins directory in MemFs" {
         assert cfg.binds.len() == 1
         assert cfg.has_status_widgets
     }
+}
+
+test "Lua custom layout plugin computes rects and infers dividers" {
+    let plugin_src = """
+bspmux.options({ layout = "dwm", master_ratio = 600 })
+
+bspmux.layout("dwm", function(panes, area, opts)
+    local n = #panes
+    if n == 1 then
+        return { { id = panes[1].id, x = area.x, y = area.y, w = area.w, h = area.h } }
+    end
+    local mw = math.floor((area.w - 1) * opts.master_ratio / 1000)
+    local sx = area.x + mw + 1
+    local sw = area.w - mw - 1
+    local out = {
+        { id = panes[1].id, x = area.x, y = area.y, w = mw, h = area.h }
+    }
+    local stack_n = n - 1
+    local sh = math.floor((area.h - (stack_n - 1)) / stack_n)
+    local cy = area.y
+    for i = 2, n do
+        local h = (i == n) and (area.y + area.h - cy) or sh
+        out[#out + 1] = { id = panes[i].id, x = sx, y = cy, w = sw, h = h }
+        cy = cy + h + 1
+    end
+    return out
+end)
+
+bspmux.layout("mono", function(panes, area)
+    for i = 1, #panes do
+        if panes[i].focused then
+            return { { id = panes[i].id, x = area.x, y = area.y, w = area.w, h = area.h } }
+        end
+    end
+    return {}
+end)
+"""
+    let loaded = eval_lua_with_plugins("", [("layouts.lua", plugin_src)])
+    let cfg = loaded.0
+    let rt = loaded.1
+    assert cfg.error == .None
+    assert cfg.options.default_layout == "dwm"
+    assert cfg.options.master_ratio == 600
+    assert cfg.custom_layouts == ["dwm", "mono"]
+
+    let area = Rect { x: 0, y: 0, w: 101, h: 41 }
+    let .Some(dwm_lay) = rt.eval_layout("dwm", [10, 20, 30], 20, area, 600) else { assert false }
+    assert dwm_lay.leaves.len() == 3
+    assert dwm_lay.rect_of(10) == .Some(Rect { x: 0, y: 0, w: 60, h: 41 })
+    assert dwm_lay.rect_of(20) == .Some(Rect { x: 61, y: 0, w: 40, h: 20 })
+    assert dwm_lay.rect_of(30) == .Some(Rect { x: 61, y: 21, w: 40, h: 20 })
+    assert dwm_lay.dividers.len() >= 2
+
+    let .Some(mono_lay) = rt.eval_layout("mono", [10, 20, 30], 20, area, 600) else { assert false }
+    assert mono_lay.leaves.len() == 1
+    assert mono_lay.rect_of(20) == .Some(area)
+    assert mono_lay.dividers.len() == 0
 }

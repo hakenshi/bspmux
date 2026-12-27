@@ -238,6 +238,7 @@ pub struct StatusBarInfo {
     pub session_name: str
     pub workspaces: Vec<StatusBarWs>
     pub workspace_root_short: str
+    pub layout_badge: str = ""
     pub zoomed: bool
     pub scroll_offset: u64
     pub toast: str
@@ -317,6 +318,14 @@ pub fn draw_status_bar(mut g: terminal.Grid, info: StatusBarInfo, theme: Theme) 
             }
         } else {
             x = terminal.put_str_clipped(mut g, x, y, limit - x, "${num_s}:${lbl_s}", dim_st)
+        }
+    }
+
+    // Optional layout indicator (shown when workspace uses a non-default layout)
+    if info.layout_badge.len() > 0 && x + 5 < limit {
+        x = terminal.put_str_clipped(mut g, x, y, limit - x, "  ·  ", sep_st)
+        if x < limit {
+            x = terminal.put_str_clipped(mut g, x, y, limit - x, info.layout_badge, zoom_st)
         }
     }
 

@@ -111,3 +111,33 @@ test "compact preserves layout after removals" {
     assert t.pane_count() == 2
     assert t.layout(area).rect_of(3) == .Some(Rect { x: 61, y: 0, w: 60, h: 41 })
 }
+
+test "built-in master, monocle, and fibonacci layouts compute valid geometry" {
+    let area = Rect { x: 0, y: 0, w: 101, h: 41 }
+
+    // Master + stack (dwm-style)
+    let m = layout_master([1, 2, 3], area, 600)
+    assert m.leaves.len() == 3
+    assert m.rect_of(1) == .Some(Rect { x: 0, y: 0, w: 60, h: 41 })
+    assert m.rect_of(2) == .Some(Rect { x: 61, y: 0, w: 40, h: 20 })
+    assert m.rect_of(3) == .Some(Rect { x: 61, y: 21, w: 40, h: 20 })
+    assert m.dividers.len() == 2
+    assert m.neighbor_of(1, .Right) == .Some(2)
+    assert m.neighbor_of(2, .Down) == .Some(3)
+    assert m.neighbor_of(3, .Left) == .Some(1)
+
+    // Monocle
+    let mono = layout_monocle([1, 2, 3], 2, area)
+    assert mono.leaves.len() == 1
+    assert mono.rect_of(2) == .Some(area)
+    assert mono.dividers.len() == 0
+
+    // Fibonacci spiral
+    let fib = layout_fibonacci([1, 2, 3, 4], area, 500)
+    assert fib.leaves.len() == 4
+    assert fib.rect_of(1) == .Some(Rect { x: 0, y: 0, w: 50, h: 41 })
+    assert fib.rect_of(2) == .Some(Rect { x: 51, y: 0, w: 50, h: 20 })
+    assert fib.rect_of(3) == .Some(Rect { x: 51, y: 21, w: 24, h: 20 })
+    assert fib.rect_of(4) == .Some(Rect { x: 76, y: 21, w: 25, h: 20 })
+    assert fib.dividers.len() == 3
+}

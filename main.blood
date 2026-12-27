@@ -20,6 +20,7 @@ Zero-Leader Controls:
   Alt+Shift+h/j/k/l      Swap focused pane with neighbor
   Alt+Ctrl+h/j/k/l       Resize split ratio
   Alt+f                  Toggle zoom/fullscreen on focused pane
+  Alt+w                  Cycle auto-tiling layout (bsp/master/monocle/fibonacci/Lua)
   Alt+1..9               Switch to (or create) workspace 1..9
   Alt+Shift+1..9         Move focused pane to workspace 1..9
   Alt+Space              Open Command Palette (fuzzy search)
@@ -31,7 +32,8 @@ Zero-Leader Controls:
 
 Lua Config & Plugins (~/.config/bspmux/init.lua & plugins/*.lua):
   bspmux.theme({ accent = "#50dc78", bar_bg = "transparent" })
-  bspmux.options({ split_step = 50, status_clock = true })
+  bspmux.options({ layout = "bsp", split_step = 50, status_clock = true })
+  bspmux.layout("dwm", function(panes, area, opts) ... end)
   bspmux.bind("alt+g", "lazygit", { mode = "popup" })
   bspmux.command("Run Tests", function(ctx) bspmux.send_keys("blood test\\n") end)
   bspmux.on("pane_split", function(ctx) bspmux.toast("panes: " .. ctx.pane_count) end)

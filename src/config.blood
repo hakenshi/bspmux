@@ -55,7 +55,7 @@ pub fn Theme.default() -> Theme {
     }
 }
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct AppOptions {
     pub split_step: u64 = 50
     pub save_debounce_ms: u64 = 150
@@ -65,6 +65,8 @@ pub struct AppOptions {
     pub auto_revive: bool = true
     pub popup_width: u64 = 82
     pub popup_height: u64 = 80
+    pub default_layout: str = "bsp"
+    pub master_ratio: u64 = 550
 }
 
 pub struct UserBind {
@@ -112,6 +114,8 @@ pub enum LuaAction {
     RenameWorkspace { name: str }
     RenameSession { name: str }
     SendKeys { text: str }
+    SetLayout { name: str }
+    CycleLayout
     ReloadConfig
     Quit
 }
@@ -121,6 +125,7 @@ pub struct LuaContext {
     pub workspace: u64
     pub workspace_name: str
     pub workspace_root: str
+    pub layout: str
     pub cwd: str
     pub pane_count: u64
     pub cols: u64
@@ -130,6 +135,7 @@ pub struct LuaContext {
 pub struct Config {
     pub binds: Vec<UserBind>
     pub commands: Vec<PluginCommand>
+    pub custom_layouts: Vec<str>
     pub shell: Option<str>
     pub theme: Theme
     pub options: AppOptions
@@ -151,6 +157,7 @@ pub fn Config.default() -> Config {
     Config {
         binds: [],
         commands: [],
+        custom_layouts: [],
         shell: .None,
         theme: Theme.default(),
         options: AppOptions {},
@@ -320,6 +327,8 @@ __bspmux_commands = {}
 __bspmux_callbacks = {}
 __bspmux_hooks = {}
 __bspmux_status_fns = {}
+__bspmux_layouts = {}
+__bspmux_layout_order = {}
 __bspmux_theme = {}
 __bspmux_opts = {}
 __bspmux_actions = {}
@@ -396,6 +405,14 @@ function bspmux.status(fn)
     end
 end
 
+function bspmux.layout(name, fn)
+    if type(name) ~= "string" or #name == 0 or type(fn) ~= "function" then return end
+    if __bspmux_layouts[name] == nil then
+        __bspmux_layout_order[#__bspmux_layout_order + 1] = name
+    end
+    __bspmux_layouts[name] = fn
+end
+
 function bspmux.theme(tbl)
     if type(tbl) ~= "table" then return end
     for k, v in pairs(tbl) do
@@ -437,6 +454,8 @@ function bspmux.clear_root() push_action({ kind = "clear_root" }) end
 function bspmux.rename_workspace(name) push_action({ kind = "rename_workspace", text = tostring(name or "") }) end
 function bspmux.rename_session(name) push_action({ kind = "rename_session", text = tostring(name or "") }) end
 function bspmux.send_keys(text) push_action({ kind = "send_keys", text = tostring(text or "") }) end
+function bspmux.set_layout(name) push_action({ kind = "set_layout", text = tostring(name or "") }) end
+function bspmux.cycle_layout() push_action({ kind = "cycle_layout" }) end
 function bspmux.reload() push_action({ kind = "reload" }) end
 function bspmux.quit() push_action({ kind = "quit" }) end
 
@@ -475,6 +494,12 @@ function __bspmux_eval_status(ctx)
         end
     end
     return out
+end
+
+function __bspmux_eval_layout(name, panes, area, opts)
+    local fn = __bspmux_layouts[name]
+    if fn == nil then return nil end
+    return fn(panes, area, opts)
 end
 
 function __bspmux_meta()
@@ -740,6 +765,14 @@ priv fn apply_options_table(mut opts: AppOptions, v: lua.Value) {
                     if e.value.as_i64() is .Some(n) && n >= 30 && n <= 100 {
                         opts.popup_height = n.to_u64()
                     }
+                } else if k == "layout" || k == "default_layout" {
+                    if e.value.to_str() is .Some(s) && s.len() > 0 {
+                        opts.default_layout = move s
+                    }
+                } else if k == "master_ratio" {
+                    if e.value.as_i64() is .Some(n) && n >= 100 && n <= 900 {
+                        opts.master_ratio = n.to_u64()
+                    }
                 }
             }
         }
@@ -753,6 +786,7 @@ priv fn context_to_lua(ctx: LuaContext) -> lua.Value {
         lua.Entry { key: lua.Value.from_str("workspace"), value: lua.Value.from_i64(ctx.workspace.to_i64()) },
         lua.Entry { key: lua.Value.from_str("workspace_name"), value: lua.Value.from_str(ctx.workspace_name) },
         lua.Entry { key: lua.Value.from_str("workspace_root"), value: lua.Value.from_str(ctx.workspace_root) },
+        lua.Entry { key: lua.Value.from_str("layout"), value: lua.Value.from_str(ctx.layout) },
         lua.Entry { key: lua.Value.from_str("cwd"), value: lua.Value.from_str(ctx.cwd) },
         lua.Entry { key: lua.Value.from_str("pane_count"), value: lua.Value.from_i64(ctx.pane_count.to_i64()) },
         lua.Entry { key: lua.Value.from_str("cols"), value: lua.Value.from_i64(ctx.cols.to_i64()) },
@@ -826,6 +860,8 @@ priv fn decode_single_action(v: lua.Value) -> Option<LuaAction> {
     if kind == "rename_workspace" { return .Some(.RenameWorkspace { name: text }) }
     if kind == "rename_session" { return .Some(.RenameSession { name: text }) }
     if kind == "send_keys" { return .Some(.SendKeys { text }) }
+    if kind == "set_layout" { return .Some(.SetLayout { name: text }) }
+    if kind == "cycle_layout" { return .Some(.CycleLayout) }
     if kind == "reload" { return .Some(.ReloadConfig) }
     if kind == "quit" { return .Some(.Quit) }
     .None
@@ -897,6 +933,11 @@ priv fn extract_config_from_vm(mut vm: lua.Vm, move loaded_plugins: Vec<str>) ->
         .None => .None
     }
 
+    let custom_layouts: Vec<str> = []
+    if (try vm.get_global("__bspmux_layout_order")).ok() is .Some(lv) {
+        custom_layouts = extract_string_array(lv)
+    }
+
     let has_status_widgets = false
     let has_event_hooks = false
     if (try vm.call("__bspmux_meta", [])).ok() is .Some(mv) {
@@ -911,6 +952,7 @@ priv fn extract_config_from_vm(mut vm: lua.Vm, move loaded_plugins: Vec<str>) ->
     Config {
         binds,
         commands,
+        custom_layouts,
         shell,
         theme,
         options,
@@ -1093,4 +1135,121 @@ pub fn LuaRuntime.eval_status(mut rt: LuaRuntime, ctx: LuaContext) -> Vec<Status
     }
     rt.vm = .Some(move vm)
     segs
+}
+
+priv fn lua_num_u64(v: lua.Value, field: str, fallback: u64) -> u64 {
+    match v.get_view(field) {
+        .Some(fv) => {
+            match fv {
+                .Num(f) => if f > 0.0 { f.to_u64() } else { 0 }
+                _ => fallback
+            }
+        }
+        .None => fallback
+    }
+}
+
+priv fn u64_slice_has(xs: [u64], target: u64) -> bool {
+    for x in xs {
+        if x == target { return true }
+    }
+    false
+}
+
+/// Evaluates a custom Lua auto-tiling layout registered with `bspmux.layout(name, fn)`.
+pub fn LuaRuntime.eval_layout(
+    mut rt: LuaRuntime,
+    name: str,
+    pane_ids: [u64],
+    focused: u64,
+    area: Rect,
+    master_ratio: u64,
+) -> Option<TreeLayout> {
+    if pane_ids.len() == 0 || area.w == 0 || area.h == 0 {
+        return .None
+    }
+    let .Some(vm) = std.mem.take(mut rt.vm) else {
+        return .None
+    }
+
+    let pane_entries: Vec<lua.Entry> = []
+    for i in 0..pane_ids.len() {
+        let pid = pane_ids[i]
+        let p_tbl = lua.Value.Table([
+            lua.Entry { key: lua.Value.from_str("id"), value: lua.Value.from_i64(pid.to_i64()) },
+            lua.Entry { key: lua.Value.from_str("focused"), value: lua.Value.Bool(pid == focused) },
+        ])
+        pane_entries.push(lua.Entry {
+            key: lua.Value.from_i64((i + 1).to_i64()),
+            value: move p_tbl,
+        })
+    }
+    let area_tbl = lua.Value.Table([
+        lua.Entry { key: lua.Value.from_str("x"), value: lua.Value.from_i64(area.x.to_i64()) },
+        lua.Entry { key: lua.Value.from_str("y"), value: lua.Value.from_i64(area.y.to_i64()) },
+        lua.Entry { key: lua.Value.from_str("w"), value: lua.Value.from_i64(area.w.to_i64()) },
+        lua.Entry { key: lua.Value.from_str("h"), value: lua.Value.from_i64(area.h.to_i64()) },
+    ])
+    let opts_tbl = lua.Value.Table([
+        lua.Entry { key: lua.Value.from_str("master_ratio"), value: lua.Value.from_i64(master_ratio.to_i64()) },
+    ])
+
+    let args: Vec<lua.Value> = [
+        lua.Value.from_str(name),
+        lua.Value.Table(move pane_entries),
+        move area_tbl,
+        move opts_tbl,
+    ]
+
+    let result: Option<TreeLayout> = .None
+    if (try vm.call("__bspmux_eval_layout", args)).ok() is .Some(val) {
+        match val {
+            .Table(entries) => {
+                let leaves: Vec<LeafRect> = []
+                let max_i: i64 = 0
+                for e in entries {
+                    if e.key.as_i64() is .Some(k) && k > max_i { max_i = k }
+                }
+                let idx: i64 = 1
+                while idx <= max_i {
+                    for e in entries {
+                        if e.key.as_i64() == .Some(idx) {
+                            let hidden = match e.value.get_view("hidden") {
+                                .Some(hv) => hv.as_bool() ?? false
+                                .None => false
+                            }
+                            if hidden { continue }
+                            let pos_idx = (idx - 1).to_u64()
+                            let fallback_id = if pos_idx < pane_ids.len() { pane_ids[pos_idx] } else { 0 }
+                            let pid = lua_num_u64(e.value, "id", fallback_id)
+                            if pid == 0 || !u64_slice_has(pane_ids, pid) { continue }
+                            let rx = lua_num_u64(e.value, "x", area.x)
+                            let ry = lua_num_u64(e.value, "y", area.y)
+                            let rw = lua_num_u64(e.value, "w", 0)
+                            let rh = lua_num_u64(e.value, "h", 0)
+                            if rw == 0 || rh == 0 { continue }
+                            let cx = if rx < area.x { area.x } else if rx >= area.x + area.w { area.x + area.w - 1 } else { rx }
+                            let cy = if ry < area.y { area.y } else if ry >= area.y + area.h { area.y + area.h - 1 } else { ry }
+                            let max_w = area.x + area.w - cx
+                            let max_h = area.y + area.h - cy
+                            let cw = if rw > max_w { max_w } else { rw }
+                            let ch = if rh > max_h { max_h } else { rh }
+                            if cw > 0 && ch > 0 {
+                                leaves.push(LeafRect { pane_id: pid, rect: Rect { x: cx, y: cy, w: cw, h: ch } })
+                            }
+                        }
+                    }
+                    idx += 1
+                }
+                if leaves.len() > 0 {
+                    let dividers = infer_dividers(leaves, area)
+                    result = .Some(TreeLayout { leaves, dividers })
+                }
+            }
+            _ => ()
+        }
+    }
+
+    rt.vm = .Some(move vm)
+    result
 }

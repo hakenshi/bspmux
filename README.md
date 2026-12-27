@@ -31,9 +31,15 @@ Everything compiles into a single **2.7 MB** native binary linking only `libc.so
 
 ## Features
 
-### 1. Alternating BSP Auto-Tiling &amp; Spartan Status Bar
+### 1. Multi-Layout Auto-Tiling &amp; Spartan Status Bar
 
-Press `Alt+Enter` and `bspmux` automatically slices your terminal in a clean alternating binary spiral (**Vertical → Horizontal → Vertical → Horizontal**). Thin 1-character Unicode dividers (`│`, `─`, `├`, `┤`, `┬`, `┴`, `┼`) highlight in emerald green strictly along the borders touching the focused pane, paired with a transparent 1-line bottom status bar.
+Press `Alt+Enter` to split automatically and `Alt+w` (or `Alt+Space` → **Layouts**) to switch layouts per workspace on the fly:
+
+- **`bsp`** — alternating binary spiral (`Vertical → Horizontal → Vertical → Horizontal`) with per-split ratios
+- **`master`** — dwm-style Master + Stack with adjustable master ratio (`Alt+Ctrl+h/l` or mouse divider drag)
+- **`monocle`** — focused pane fills 100% of the screen (`Alt+h/j/k/l` cycles panes, status bar shows `monocle 2/3`)
+- **`fibonacci`** — golden dwindle spiral across all panes
+- **Custom Lua layouts** — write any tiling algorithm in ~15 lines of Lua via `bspmux.layout(name, fn)` (connected `│ ─ ├ ┤ ┬ ┴ ┼` dividers and emerald focus highlights are inferred automatically!)
 
 ![BSP Auto-Tiling and Status Bar](docs/screenshot-tiling.png)
 
@@ -67,7 +73,8 @@ Works with zero configuration out of the box. When you want custom themes, behav
 
 | Capability | Details |
 |---|---|
-| **Zero-Leader Ergonomics** | Direct `Alt+*` bindings for splits, focus, swap, resize, zoom, workspaces, palette, and session switching — `0 ms` Escape latency for editors. |
+| **Zero-Leader Ergonomics** | Direct `Alt+*` bindings for splits, layout cycling (`Alt+w`), focus, swap, resize, zoom, workspaces, palette, and session switching — `0 ms` Escape latency for editors. |
+| **Multi-Layout Engine** | Built-in `bsp`, `master`, `monocle`, and `fibonacci` layouts saved per workspace — plus custom Lua layouts with automatic Unicode T-junction divider inference. |
 | **Modern Terminal Protocols** | Native Kitty keyboard protocol handling, OSC 52 clipboard passthrough, mouse forwarding &amp; divider drag, and DEC Mode `2048` in-band resize for instant Neovim 0.13 redraws. |
 | **Built-in Lua Plugin System** | Drop scripts in `~/.config/bspmux/plugins/*.lua` with full access to `theme`, `options`, `bind`, `command`, `status`, `on` hooks, and imperative multiplexer actions — zero external runtime dependencies. |
 | **Crash-Safe Atomic Persistence** | Event-driven atomic temp-file + `rename` JSON snapshots with `/proc` foreground inspection so sessions survive restarts with zero setup. |
@@ -89,6 +96,7 @@ No prefixes, no modal command line, no keybind config boilerplate:
 | `Alt + Shift + h / j / k / l` | Swap focused pane with neighbor |
 | `Alt + Ctrl + h / j / k / l` | Resize nearest split ratio |
 | `Alt + f` | Zoom / unzoom focused pane |
+| `Alt + w` | Cycle workspace layout (`bsp → master → monocle → fibonacci → Lua layouts`) |
 | `Alt + 1..9` | Switch to workspace `1..9` (created on demand if empty) |
 | `Alt + Shift + 1..9` | Move focused pane to workspace `1..9` |
 | `Alt + Space` | Open **Command Palette** (fuzzy search across everything) |
@@ -142,6 +150,8 @@ bspmux.theme({
 -- Tune behavior & UI options
 bspmux.options({
   shell        = "/usr/bin/fish",
+  layout       = "bsp",  -- default workspace layout ("bsp", "master", "monocle", "fibonacci", or custom Lua layout)
+  master_ratio = 550,    -- initial master width (out of 1000) for master / fibonacci / custom layouts
   split_step   = 60,     -- resize step (out of 1000)
   status_bar   = true,
   status_clock = true,
@@ -183,18 +193,45 @@ bspmux.on("pane_split", function(ctx)
 end)
 ```
 
+### Custom Tiling Layouts in Lua (`examples/plugins/layouts.lua`)
+
+Copy [`examples/plugins/layouts.lua`](examples/plugins/layouts.lua) into `~/.config/bspmux/plugins/` for ready-to-use `dwm`, `monocle-lua`, `fibonacci-lua`, and 3-column `centered` layouts — or define your own:
+
+```lua
+-- dwm-style Master + Stack in ~18 lines of Lua (dividers & T-junctions are inferred automatically!)
+bspmux.layout("dwm", function(panes, area, opts)
+  local n = #panes
+  if n == 1 then
+    return { { id = panes[1].id, x = area.x, y = area.y, w = area.w, h = area.h } }
+  end
+  local mw = math.floor((area.w - 1) * opts.master_ratio / 1000)
+  local sx, sw = area.x + mw + 1, area.w - mw - 1
+  local rects = { { id = panes[1].id, x = area.x, y = area.y, w = mw, h = area.h } }
+  local stack_n = n - 1
+  local base_h = math.floor((area.h - (stack_n - 1)) / stack_n)
+  local cy = area.y
+  for i = 2, n do
+    local h = (i == n) and (area.y + area.h - cy) or base_h
+    rects[#rects + 1] = { id = panes[i].id, x = sx, y = cy, w = sw, h = h }
+    cy = cy + h + 1
+  end
+  return rects
+end)
+```
+
 ### API Reference
 
 | API | Description |
 |---|---|
 | `bspmux.theme(tbl)` | Override palette (`accent`/`border_active`, `border_dim`, `bar_bg`, `bar_fg`, `bar_dim`, `bar_active_fg`, `session_bg`, `session_fg`, `root_fg`, `warn_fg`, `modal_bg`, `modal_foot_bg`, `modal_input_bg`, `modal_sel_bg`, `modal_fg`, `modal_muted`, `modal_faint`) |
-| `bspmux.options(tbl)` | Configure `shell`, `split_step`, `save_debounce_ms`, `status_bar`, `status_clock`, `status_host`, `auto_revive`, `popup_width`, `popup_height` |
+| `bspmux.options(tbl)` | Configure `shell`, `layout`/`default_layout`, `master_ratio`, `split_step`, `save_debounce_ms`, `status_bar`, `status_clock`, `status_host`, `auto_revive`, `popup_width`, `popup_height` |
+| `bspmux.layout(name, fn)` | Register (or override) an auto-tiling layout `fn(panes, area, opts) -> { { id, x, y, w, h }, ... }`; appears in `Alt+w` and `Alt+Space` with automatic Unicode dividers |
 | `bspmux.bind(combo, cmd_or_fn, opts?)` | Bind a key combo (`"alt+g"`, `"alt+shift+t"`, ...) to a command string/argv or Lua callback `function(ctx)` (`opts`: `mode = "split"\|"popup"`, `stay`, `cwd`, `label`) |
 | `bspmux.command(title, cmd_or_fn, opts?)` | Add a fuzzy-searchable entry to the Command Palette (`opts`: `category`, `detail`, `shortcut`, `mode`, `stay`, `cwd`) |
 | `bspmux.status(fn_or_str)` | Append a reactive status bar segment returning `"text"` or `{ text = "...", color = "#RRGGBB" }` |
-| `bspmux.on(event, fn)` | Hook lifecycle events: `startup`, `pane_split`, `pane_close`, `workspace_switch`, `workspace_root_change`, `session_switch`, `config_reload` |
-| Imperative actions | Inside any callback or hook: `bspmux.toast(msg)`, `split(cmd, opts?)`, `popup(cmd, opts?)`, `close_pane()`, `zoom()`, `switch_workspace(n)`, `switch_session(name)`, `new_session()`, `set_root(path)`, `clear_root()`, `rename_workspace(name)`, `rename_session(name)`, `send_keys(text)`, `reload()`, `quit()` |
-| `ctx` table | Passed to every callback, hook, and status widget: `session`, `workspace`, `workspace_name`, `workspace_root`, `cwd`, `pane_count`, `cols`, `rows` |
+| `bspmux.on(event, fn)` | Hook lifecycle events: `startup`, `pane_split`, `pane_close`, `workspace_switch`, `workspace_root_change`, `layout_change`, `session_switch`, `config_reload` |
+| Imperative actions | Inside any callback or hook: `bspmux.toast(msg)`, `split(cmd, opts?)`, `popup(cmd, opts?)`, `close_pane()`, `zoom()`, `set_layout(name)`, `cycle_layout()`, `switch_workspace(n)`, `switch_session(name)`, `new_session()`, `set_root(path)`, `clear_root()`, `rename_workspace(name)`, `rename_session(name)`, `send_keys(text)`, `reload()`, `quit()` |
+| `ctx` table | Passed to every callback, hook, and status widget: `session`, `workspace`, `workspace_name`, `workspace_root`, `layout`, `cwd`, `pane_count`, `cols`, `rows` |
 
 ---
 
@@ -230,7 +267,7 @@ bspmux/
 ├── main.blood             # Entry point, CLI, epoll multiplexing & SIGWINCH handling
 ├── package.blood          # Blood manifest & explicit capability grants
 ├── src/
-│   ├── bsp.blood          # Pure BSP tree engine (splits, geometry, nav, swap, resize, drag)
+│   ├── bsp.blood          # Multi-layout engine (BSP, master, monocle, fibonacci & divider inference)
 │   ├── pane.blood         # Linear PTY + VT500 emulator, key/mouse/OSC 52/Mode 2048 routing
 │   ├── proc.blood         # Linux /proc/<pid> foreground tpgid, cwd, comm & cmdline reader
 │   ├── session.blood      # Atomic JSON session/workspace persistence & auto-restore
@@ -239,6 +276,9 @@ bspmux/
 │   ├── render.blood       # Diff-encoded TUI compositor, green active junctions & status bar
 │   ├── app.blood          # Multi-session state machine & non-blocking pane teardown
 │   └── *_tests.blood      # Unit tests for BSP, /proc, MemFs persistence, Lua & renderer
+├── examples/
+│   └── plugins/
+│       └── layouts.lua    # Example Lua plugin: dwm, monocle, fibonacci & 3-column centered layouts
 └── docs/
     ├── demo.gif               # Real live PTY recording of bspmux
     ├── screenshot-tiling.png  # Real capture: BSP layout & status bar

@@ -22,6 +22,8 @@ pub struct SavedWorkspace {
     pub number: u64
     pub name: str = ""
     pub root: str = ""
+    pub layout: str = "bsp"
+    pub master_ratio: u64 = 550
     pub focused_pane: u64 = 0
     pub zoomed: bool = false
     pub tree_root: u64 = 0
