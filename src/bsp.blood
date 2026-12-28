@@ -26,22 +26,17 @@ pub fn Rect.contains(r: Rect, col: u64, row: u64) -> bool {
     col >= r.x && col < r.x + r.w && row >= r.y && row < r.y + r.h
 }
 
-/// True when a divider cell at `(col, row)` is directly adjacent to `r` (including corners).
+/// True when a divider cell at `(col, row)` shares a direct edge (not just a diagonal corner) with `r`.
+/// Excluding corners prevents green T-junction/cross stubs from bleeding into unfocused panes.
 pub fn Rect.adjacent_to_cell(r: Rect, col: u64, row: u64) -> bool {
     if r.w == 0 || r.h == 0 {
         return false
     }
-    let min_x = if r.x > 0 { r.x - 1 } else { 0 }
-    let max_x = r.x + r.w
-    let min_y = if r.y > 0 { r.y - 1 } else { 0 }
-    let max_y = r.y + r.h
-    let in_x = col >= min_x && col <= max_x
-    let in_y = row >= min_y && row <= max_y
-    if !in_x || !in_y {
-        return false
-    }
-    // Must lie on the 1-cell border ring outside `r` (not inside `r`).
-    !r.contains(col, row)
+    let touches_left = r.x > 0 && col == r.x - 1 && row >= r.y && row < r.y + r.h
+    let touches_right = col == r.x + r.w && row >= r.y && row < r.y + r.h
+    let touches_top = r.y > 0 && row == r.y - 1 && col >= r.x && col < r.x + r.w
+    let touches_bottom = row == r.y + r.h && col >= r.x && col < r.x + r.w
+    touches_left || touches_right || touches_top || touches_bottom
 }
 
 @derive(Copy, Eq, Show)
