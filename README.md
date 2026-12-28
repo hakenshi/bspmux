@@ -21,16 +21,6 @@
 
 ---
 
-## Use bspmux if:
-
-- You don't want to configure your terminal multiplexer.
-- You want a tool with good defaults out of the box.
-- You think that the other options around kinda don't really resonate with you.
-- You want something new and fresh minded with ui/ux in mind.
-- You like things that do one thing and do it well.
-- You don't like bloated software.
-- You think that prefix keys are weird.
-
 ## Why does this even exist?
 
 Because I find tmux and zellij bloated and I don't really like using them. Don't get me wrong, they are both great pieces of software, and kudos to the developers who built them. I just think tmux comes from a different time and follows a philosophy I don't really agree with: the idea that the tool should start naked and if you want basic ergonomics you have to go hunt down configs and plugins.
