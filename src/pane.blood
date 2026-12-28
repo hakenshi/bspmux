@@ -49,6 +49,7 @@ pub fn Pane.spawn_shell(
     cols: u64,
     rows: u64,
     session_name: str,
+    scrollback: u64 = 2000,
 ) -> Pane needs { pty.PtySys } fails { std.sys.IoError } {
     let opts = build_spawn_options(cwd, cols, rows, session_name)
     let args: Vec<str> = []
@@ -60,7 +61,10 @@ pub fn Pane.spawn_shell(
     Pane {
         id,
         pty: move p,
-        term: vt.Terminal.new(r, c),
+        term: vt.Terminal.with_config(vt.Config {
+            size: vt.GridSize { rows: r, cols: c },
+            scrollback: .Lines(scrollback),
+        }),
         cwd: cwd.clone(),
         title: "",
         comm: path_basename(shell),
@@ -81,6 +85,7 @@ pub fn Pane.spawn_command(
     rows: u64,
     session_name: str,
     stay_on_exit: bool,
+    scrollback: u64 = 2000,
 ) -> Pane needs { pty.PtySys } fails { std.sys.IoError } {
     let opts = build_spawn_options(cwd, cols, rows, session_name)
     let prog = shell.clone()
@@ -125,7 +130,10 @@ pub fn Pane.spawn_command(
     Pane {
         id,
         pty: move p,
-        term: vt.Terminal.new(r, c),
+        term: vt.Terminal.with_config(vt.Config {
+            size: vt.GridSize { rows: r, cols: c },
+            scrollback: .Lines(scrollback),
+        }),
         cwd: cwd.clone(),
         title: "",
         comm: initial_comm,

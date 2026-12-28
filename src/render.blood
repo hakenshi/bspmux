@@ -50,6 +50,42 @@ priv fn vt_style_to_term(st: vt.Style) -> terminal.Style {
     terminal.style_full(fg, bg, attr)
 }
 
+/// Maps a 0-based viewport row to absolute `PageList` row space for `vt.Selection`.
+pub fn pane_abs_row(term: vt.Terminal, view_row: u64) -> u64 {
+    let sb_len = term.scrollback_len()
+    let off = term.viewport_offset()
+    let top = if sb_len > off { sb_len - off } else { 0 }
+    top + view_row
+}
+
+priv fn selection_contains(sel: vt.Selection, abs_row: u64, col: u64) -> bool {
+    let a = sel.anchor
+    let b = sel.focus
+    let start_row = a.abs_row
+    let start_col = a.col
+    let end_row = b.abs_row
+    let end_col = b.col
+    if a.abs_row > b.abs_row || (a.abs_row == b.abs_row && a.col > b.col) {
+        start_row = b.abs_row
+        start_col = b.col
+        end_row = a.abs_row
+        end_col = a.col
+    }
+    if abs_row < start_row || abs_row > end_row {
+        return false
+    }
+    if start_row == end_row {
+        return col >= start_col && col <= end_col
+    }
+    if abs_row == start_row {
+        return col >= start_col
+    }
+    if abs_row == end_row {
+        return col <= end_col
+    }
+    true
+}
+
 /// Blits a pane's `vt.Terminal` viewport into `g` at `rect`.
 pub fn blit_pane(mut g: terminal.Grid, pane: Pane, rect: Rect) {
     if rect.w == 0 || rect.h == 0 {
@@ -60,12 +96,14 @@ pub fn blit_pane(mut g: terminal.Grid, pane: Pane, rect: Rect) {
     let max_c = if rect.w < sz.cols { rect.w } else { sz.cols }
     let space = std.text.Char(' ')
     let def_st = terminal.default_style()
+    let active_sel = pane.term.selection()
 
     for r in 0..max_r {
         let dst_y = rect.y + r
         if dst_y >= g.rows {
             break
         }
+        let abs_r = pane_abs_row(pane.term, r)
         for c in 0..max_c {
             let dst_x = rect.x + c
             if dst_x >= g.cols {
@@ -76,6 +114,10 @@ pub fn blit_pane(mut g: terminal.Grid, pane: Pane, rect: Rect) {
             if w is .WideTail {
                 continue
             }
+            let is_sel = match active_sel {
+                .Some(s) => selection_contains(s, abs_r, c)
+                .None => false
+            }
             let content = cell.content()
             match content {
                 .Empty => {
@@ -84,28 +126,33 @@ pub fn blit_pane(mut g: terminal.Grid, pane: Pane, rect: Rect) {
                     } else {
                         vt_style_to_term(pane.term.style_at(r, c))
                     }
-                    terminal.put_char(mut g, dst_x, dst_y, space, st)
+                    let eff = if is_sel { terminal.Style { attr: terminal.attr_with(st.attr, terminal.ATTR_REVERSE), ..st } } else { st }
+                    terminal.put_char(mut g, dst_x, dst_y, space, eff)
                 }
                 .BgPalette(idx) => {
                     let st = terminal.style_fg_bg(terminal.Color.Default, terminal.Color.Palette { idx })
-                    terminal.put_char(mut g, dst_x, dst_y, space, st)
+                    let eff = if is_sel { terminal.Style { attr: terminal.attr_with(st.attr, terminal.ATTR_REVERSE), ..st } } else { st }
+                    terminal.put_char(mut g, dst_x, dst_y, space, eff)
                 }
                 .BgRgb { r: cr, g: cg, b: cb } => {
                     let st = terminal.style_fg_bg(terminal.Color.Default, terminal.rgb(cr, cg, cb))
-                    terminal.put_char(mut g, dst_x, dst_y, space, st)
+                    let eff = if is_sel { terminal.Style { attr: terminal.attr_with(st.attr, terminal.ATTR_REVERSE), ..st } } else { st }
+                    terminal.put_char(mut g, dst_x, dst_y, space, eff)
                 }
                 .Scalar(cp) => {
                     let st = vt_style_to_term(pane.term.style_at(r, c))
+                    let eff = if is_sel { terminal.Style { attr: terminal.attr_with(st.attr, terminal.ATTR_REVERSE), ..st } } else { st }
                     let ch = std.text.Char.check(cp) ?? space
-                    terminal.put_char(mut g, dst_x, dst_y, ch, st)
+                    terminal.put_char(mut g, dst_x, dst_y, ch, eff)
                 }
                 .Grapheme(_) => {
                     let st = vt_style_to_term(pane.term.style_at(r, c))
+                    let eff = if is_sel { terminal.Style { attr: terminal.attr_with(st.attr, terminal.ATTR_REVERSE), ..st } } else { st }
                     let cluster = pane.term.grapheme_at(r, c)
                     if cluster.len() > 0 {
-                        terminal.put_grapheme(mut g, dst_x, dst_y, cluster, st)
+                        terminal.put_grapheme(mut g, dst_x, dst_y, cluster, eff)
                     } else {
-                        terminal.put_char(mut g, dst_x, dst_y, space, st)
+                        terminal.put_char(mut g, dst_x, dst_y, space, eff)
                     }
                 }
             }

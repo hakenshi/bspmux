@@ -28,6 +28,10 @@ pub struct App {
     pub popup_bind_idx: Option<u64>
     pub overlay: Overlay
     pub dragging_divider: Option<u64>
+    pub selecting_pane: Option<u64>
+    pub sel_anchor: vt.AbsPoint
+    pub sel_moved: bool
+    pub osc52_pending: Vec<std.bytes.Bytes>
     pub config: Config
     pub lua_rt: LuaRuntime
     pub plugin_status: Vec<StatusSegment>
@@ -547,11 +551,18 @@ pub fn App.all_session_names(app: App) -> Vec<str> needs { std.sys.Fs } {
     names
 }
 
-/// Serializes one live `Session` into `SavedSession` (inspecting `/proc` for exact cwd & cmdline).
+/// Serializes one live `Session` into `SavedSession` in O(N) using a `pane_id -> idx` map.
 pub fn App.snapshot_session(mut app: App, s_idx: u64) -> SavedSession needs { std.sys.Fs } {
     let sname = app.sessions[s_idx].name.clone()
     let active_ws = app.sessions[s_idx].active_workspace
     let saved_ws: Vec<SavedWorkspace> = []
+
+    // Build pane_id -> index map once to avoid O(N^2) linear scans at high pane counts.
+    let idx_map = Map.new<u64, u64>()
+    let p_total = app.panes.len_linear()
+    for i in 0..p_total {
+        idx_map.insert(app.panes[i].id, i)
+    }
 
     for wi in 0..app.sessions[s_idx].workspaces.len() {
         app.sessions[s_idx].workspaces[wi].tree.compact()
@@ -567,7 +578,7 @@ pub fn App.snapshot_session(mut app: App, s_idx: u64) -> SavedSession needs { st
 
         let sp_list: Vec<SavedPane> = []
         for pid in pids {
-            if app.find_pane_idx(pid) is .Some(p_idx) {
+            if idx_map.lookup(pid) is .Some(p_idx) {
                 let info = app.panes[p_idx].refresh_proc()
                 let cwd = if info.cwd.len() > 0 { info.cwd } else { app.panes[p_idx].cwd.clone() }
                 let title = app.panes[p_idx].display_name()
@@ -671,15 +682,16 @@ pub fn App.restore_or_create_session(
                         r.h,
                         session_name,
                         true,
+                        app.config.options.scrollback,
                     ) {
                         .Ok(p) => .Some(move p)
-                        .Err(_) => match try Pane.spawn_shell(new_id, app.shell, use_cwd, r.w, r.h, session_name) {
+                        .Err(_) => match try Pane.spawn_shell(new_id, app.shell, use_cwd, r.w, r.h, session_name, app.config.options.scrollback) {
                             .Ok(p2) => .Some(move p2)
                             .Err(_) => .None
                         }
                     }
                 } else {
-                    match try Pane.spawn_shell(new_id, app.shell, use_cwd, r.w, r.h, session_name) {
+                    match try Pane.spawn_shell(new_id, app.shell, use_cwd, r.w, r.h, session_name, app.config.options.scrollback) {
                         .Ok(p2) => .Some(move p2)
                         .Err(_) => .None
                     }
@@ -742,7 +754,7 @@ pub fn App.restore_or_create_session(
     // Create a fresh session with workspace 1 and a single shell pane.
     let pid = app.next_pane_id
     app.next_pane_id += 1
-    let pane = Pane.spawn_shell(pid, app.shell, fallback_cwd, area.w, area.h, session_name)?
+    let pane = Pane.spawn_shell(pid, app.shell, fallback_cwd, area.w, area.h, session_name, app.config.options.scrollback)?
     let _ = app.register_pane(mut poller, move pane)
     let ws = Workspace {
         number: 1,
@@ -803,9 +815,9 @@ pub fn App.do_auto_split(
     app.next_pane_id += 1
 
     let spawned = if explicit_cmd.len() > 0 || explicit_argv.len() > 0 {
-        try Pane.spawn_command(new_pid, app.shell, explicit_cmd, explicit_argv, spawn_cwd, area.w, area.h, sess_name, stay)
+        try Pane.spawn_command(new_pid, app.shell, explicit_cmd, explicit_argv, spawn_cwd, area.w, area.h, sess_name, stay, app.config.options.scrollback)
     } else {
-        try Pane.spawn_shell(new_pid, app.shell, spawn_cwd, area.w, area.h, sess_name)
+        try Pane.spawn_shell(new_pid, app.shell, spawn_cwd, area.w, area.h, sess_name, app.config.options.scrollback)
     }
     match move spawned {
         .Ok(p) => {
@@ -813,7 +825,7 @@ pub fn App.do_auto_split(
             let _ = app.sessions[s_idx].workspaces[w_idx].tree.auto_split(target_pid, new_pid, area)
             app.focus_pane(new_pid)
             app.sync_active_layout_sizes()
-            app.save_now()
+            app.schedule_debounced_save(now_ns)
             app.refresh_plugin_status()
             app.emit_lua_event(mut poller, "pane_split", now_ns)
             app.needs_render = true
@@ -854,7 +866,7 @@ pub fn App.open_popup(
     let new_pid = app.next_pane_id
     app.next_pane_id += 1
 
-    match try Pane.spawn_command(new_pid, app.shell, cmd_str, argv, spawn_cwd, inner.w, inner.h, sess_name, stay) {
+    match try Pane.spawn_command(new_pid, app.shell, cmd_str, argv, spawn_cwd, inner.w, inner.h, sess_name, stay, app.config.options.scrollback) {
         .Ok(p) => {
             let _ = app.register_pane(mut poller, move p)
             app.popup_pane_id = .Some(new_pid)
@@ -955,7 +967,7 @@ pub fn App.switch_workspace(
         if ws.number == num {
             app.sessions[s_idx].active_workspace = num
             app.sync_active_layout_sizes()
-            app.save_now()
+            app.schedule_debounced_save(now_ns)
             app.refresh_plugin_status()
             app.emit_lua_event(mut poller, "workspace_switch", now_ns)
             app.needs_render = true
@@ -968,7 +980,7 @@ pub fn App.switch_workspace(
     let sess_name = app.sessions[s_idx].name.clone()
     let new_pid = app.next_pane_id
     app.next_pane_id += 1
-    match try Pane.spawn_shell(new_pid, app.shell, spawn_cwd, area.w, area.h, sess_name) {
+    match try Pane.spawn_shell(new_pid, app.shell, spawn_cwd, area.w, area.h, sess_name, app.config.options.scrollback) {
         .Ok(p) => {
             let _ = app.register_pane(mut poller, move p)
             app.sessions[s_idx].workspaces.push(Workspace {
@@ -984,7 +996,7 @@ pub fn App.switch_workspace(
             sort_workspaces(mut app.sessions[s_idx].workspaces)
             app.sessions[s_idx].active_workspace = num
             app.sync_active_layout_sizes()
-            app.save_now()
+            app.schedule_debounced_save(now_ns)
             app.refresh_plugin_status()
             app.emit_lua_event(mut poller, "workspace_switch", now_ns)
             app.needs_render = true
@@ -2041,16 +2053,83 @@ pub fn App.handle_mouse_event(
         return
     }
 
+    // Active mouse text selection (drag + OSC 52 copy)
+    if app.selecting_pane is .Some(spid) {
+        if kind == terminal.MOUSE_DRAG || kind == terminal.MOUSE_MOVE {
+            if app.find_pane_idx(spid) is .Some(pi) {
+                let target_rect: Option<Rect> = if app.popup_pane_id == .Some(spid) {
+                    .Some(popup_rects(area, app.config.options.popup_width, app.config.options.popup_height).1)
+                } else if app.active_ws_idx() is .Some(wi) {
+                    if app.sessions[app.active_session_idx].workspaces[wi].zoomed {
+                        .Some(area)
+                    } else {
+                        let lay = app.compute_workspace_layout(app.active_session_idx, wi, area)
+                        lay.rect_of(spid)
+                    }
+                } else {
+                    .None
+                }
+                if target_rect is .Some(r) && r.w > 0 && r.h > 0 {
+                    let cx = if col < r.x { 0 } else if col >= r.x + r.w { r.w - 1 } else { col - r.x }
+                    let cy = if row < r.y { 0 } else if row >= r.y + r.h { r.h - 1 } else { row - r.y }
+                    let abs_r = pane_abs_row(app.panes[pi].term, cy)
+                    app.panes[pi].term.set_selection(vt.Selection {
+                        anchor: app.sel_anchor,
+                        focus: vt.AbsPoint { abs_row: abs_r, col: cx },
+                        kind: .Char,
+                    })
+                    app.sel_moved = true
+                    app.needs_render = true
+                }
+            }
+            return
+        }
+        if kind == terminal.MOUSE_RELEASE {
+            if app.find_pane_idx(spid) is .Some(pi) {
+                if app.sel_moved {
+                    let text = app.panes[pi].term.selected_text()
+                    if text.len() > 0 {
+                        let raw_bytes = std.bytes.of_str(text)
+                        let enc_len = std.enc.base64_encoded_len(raw_bytes.len(), .Standard)
+                        let b64 = Vec.filled<u8>(enc_len, 0u8)
+                        let written = std.enc.base64_encode_into(raw_bytes, .Standard, mut b64.items.slice_mut(0, enc_len))
+                        let osc = std.bytes.Bytes.with_capacity(written + 10)
+                        osc.push_str("\x1b]52;c;")
+                        osc.push_bytes(b64[0..written])
+                        osc.push_byte(0x07u8)
+                        app.osc52_pending.push(move osc)
+                        app.set_toast("copied ${text.len()} chars", now_ns)
+                    }
+                } else {
+                    app.panes[pi].term.clear_selection()
+                    app.needs_render = true
+                }
+            }
+            app.selecting_pane = .None
+            app.sel_moved = false
+            return
+        }
+    }
+
     // Popup pane mouse routing
     if app.popup_pane_id is .Some(ppid) {
         let inner = popup_rects(area, app.config.options.popup_width, app.config.options.popup_height).1
         if inner.contains(col, row) {
             if app.find_pane_idx(ppid) is .Some(pi) {
-                let sent = app.panes[pi].send_mouse(kind, button, mods, col - inner.x, row - inner.y)
-                if !sent && (kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN) {
-                    let delta = if kind == terminal.MOUSE_SCROLL_UP { 3i64 } else { -3i64 }
-                    app.panes[pi].term.scroll(.Delta(delta))
-                    app.needs_render = true
+                let rel_c = col - inner.x
+                let rel_r = row - inner.y
+                let sent = app.panes[pi].send_mouse(kind, button, mods, rel_c, rel_r)
+                if !sent {
+                    if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+                        let delta = if kind == terminal.MOUSE_SCROLL_UP { 3i64 } else { -3i64 }
+                        app.panes[pi].term.scroll(.Delta(delta))
+                        app.needs_render = true
+                    } else if kind == terminal.MOUSE_PRESS && button == 0 {
+                        let abs_r = pane_abs_row(app.panes[pi].term, rel_r)
+                        app.selecting_pane = .Some(ppid)
+                        app.sel_anchor = vt.AbsPoint { abs_row: abs_r, col: rel_c }
+                        app.sel_moved = false
+                    }
                 }
             }
         }
@@ -2063,11 +2142,20 @@ pub fn App.handle_mouse_event(
     if app.sessions[s_idx].workspaces[wi].zoomed {
         let fp = app.sessions[s_idx].workspaces[wi].focused_pane
         if app.find_pane_idx(fp) is .Some(pi) && area.contains(col, row) {
-            let sent = app.panes[pi].send_mouse(kind, button, mods, col - area.x, row - area.y)
-            if !sent && (kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN) {
-                let delta = if kind == terminal.MOUSE_SCROLL_UP { 3i64 } else { -3i64 }
-                app.panes[pi].term.scroll(.Delta(delta))
-                app.needs_render = true
+            let rel_c = col - area.x
+            let rel_r = row - area.y
+            let sent = app.panes[pi].send_mouse(kind, button, mods, rel_c, rel_r)
+            if !sent {
+                if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+                    let delta = if kind == terminal.MOUSE_SCROLL_UP { 3i64 } else { -3i64 }
+                    app.panes[pi].term.scroll(.Delta(delta))
+                    app.needs_render = true
+                } else if kind == terminal.MOUSE_PRESS && button == 0 {
+                    let abs_r = pane_abs_row(app.panes[pi].term, rel_r)
+                    app.selecting_pane = .Some(fp)
+                    app.sel_anchor = vt.AbsPoint { abs_row: abs_r, col: rel_c }
+                    app.sel_moved = false
+                }
             }
         }
         return
@@ -2085,20 +2173,35 @@ pub fn App.handle_mouse_event(
         }
     }
 
-    // Pane hit -> focus on press, forward mouse or scrollback.
+    // Pane hit -> focus on press, forward mouse or start native text selection / scrollback.
     for lr in lay.leaves {
         if lr.rect.contains(col, row) {
             if kind == terminal.MOUSE_PRESS && button == 0 {
                 app.focus_pane(lr.pane_id)
+                // Clear any existing selections on other panes
+                let pn = app.panes.len_linear()
+                for pi2 in 0..pn {
+                    if app.panes[pi2].id != lr.pane_id && app.panes[pi2].term.selection() is .Some(_) {
+                        app.panes[pi2].term.clear_selection()
+                        app.needs_render = true
+                    }
+                }
             }
             if app.find_pane_idx(lr.pane_id) is .Some(pi) {
                 let rel_c = col - lr.rect.x
                 let rel_r = row - lr.rect.y
                 let sent = app.panes[pi].send_mouse(kind, button, mods, rel_c, rel_r)
-                if !sent && (kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN) {
-                    let delta = if kind == terminal.MOUSE_SCROLL_UP { 3i64 } else { -3i64 }
-                    app.panes[pi].term.scroll(.Delta(delta))
-                    app.needs_render = true
+                if !sent {
+                    if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+                        let delta = if kind == terminal.MOUSE_SCROLL_UP { 3i64 } else { -3i64 }
+                        app.panes[pi].term.scroll(.Delta(delta))
+                        app.needs_render = true
+                    } else if kind == terminal.MOUSE_PRESS && button == 0 {
+                        let abs_r = pane_abs_row(app.panes[pi].term, rel_r)
+                        app.selecting_pane = .Some(lr.pane_id)
+                        app.sel_anchor = vt.AbsPoint { abs_row: abs_r, col: rel_c }
+                        app.sel_moved = false
+                    }
                 }
             }
             return
@@ -2350,7 +2453,10 @@ pub fn App.render(
 
     let bytes = screen.present(rev)
     if bytes > 0 {
+        // Wrap frame output in DEC Mode 2026 synchronized update to prevent flicker/tearing.
+        let _ = host.write(std.bytes.of_str("\x1b[?2026h"))
         let _ = host.show(mut screen, bytes)
+        let _ = host.write(std.bytes.of_str("\x1b[?2026l"))
     }
     app.needs_render = false
 }

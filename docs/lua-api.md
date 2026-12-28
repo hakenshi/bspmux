@@ -94,6 +94,7 @@ bspmux.options({
   status_clock     = true,
   status_host      = true,
   auto_revive      = true,   -- re-launch foreground apps recorded in session snapshots
+  scrollback       = 2000,   -- 100..100000 scrollback lines retained per pane
   popup_width      = 82,     -- 30..100 (% of terminal width)
   popup_height     = 80,     -- 30..100 (% of terminal height)
 })

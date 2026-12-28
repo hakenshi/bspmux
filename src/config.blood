@@ -67,6 +67,7 @@ pub struct AppOptions {
     pub popup_height: u64 = 80
     pub default_layout: str = "bsp"
     pub master_ratio: u64 = 550
+    pub scrollback: u64 = 2000
 }
 
 pub struct UserBind {
@@ -1022,6 +1023,10 @@ priv fn apply_options_table(mut opts: AppOptions, v: lua.Value) {
                 } else if k == "master_ratio" {
                     if e.value.as_i64() is .Some(n) && n >= 100 && n <= 900 {
                         opts.master_ratio = n.to_u64()
+                    }
+                } else if k == "scrollback" {
+                    if e.value.as_i64() is .Some(n) && n >= 100 && n <= 100000 {
+                        opts.scrollback = n.to_u64()
                     }
                 }
             }

@@ -159,6 +159,10 @@ priv fn run_main() -> u8 needs {
         popup_bind_idx: .None,
         overlay: Overlay.None,
         dragging_divider: .None,
+        selecting_pane: .None,
+        sel_anchor: vt.AbsPoint { abs_row: 0, col: 0 },
+        sel_moved: false,
+        osc52_pending: [],
         config: move cfg,
         lua_rt: move lua_rt,
         plugin_status: [],
@@ -323,7 +327,13 @@ priv fn run_main() -> u8 needs {
             }
         }
 
-        // Forward any OSC 52 clipboard updates straight to the outer terminal!
+        // Forward any OSC 52 clipboard updates (from child apps or native mouse selection) to outer terminal!
+        if app.osc52_pending.len() > 0 {
+            for seq in app.osc52_pending {
+                let _ = host.write(seq)
+            }
+            app.osc52_pending.clear()
+        }
         if osc52_queue.len() > 0 {
             for seq in osc52_queue {
                 let _ = host.write(seq)
