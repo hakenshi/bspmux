@@ -33,7 +33,7 @@
 
 ## Why does this even exist?
 
-Because I find tmux and zellij bloated and I don't really like using them. Don't get me wrong, they are both great pieces of software, and kudos to the developers who built them. I just think tmux comes from a different time and follows a philosophy I don't really agree with — the idea that the tool should start naked and if you want basic ergonomics you have to go hunt down configs and plugins.
+Because I find tmux and zellij bloated and I don't really like using them. Don't get me wrong, they are both great pieces of software, and kudos to the developers who built them. I just think tmux comes from a different time and follows a philosophy I don't really agree with: the idea that the tool should start naked and if you want basic ergonomics you have to go hunt down configs and plugins.
 
 So I took the parts I like from tiling window managers I've used (Hyprland and BSPWM) and turned them into a terminal multiplexer. To me, tmux feels like i3: there's no automatic window partitioning, I have to split everything by hand, with a prefix.
 
@@ -47,11 +47,11 @@ And I don't like that.
 
 Hit `Alt+Enter` and it just splits for you (`V → H → V → H`). If you want something else, hit `Alt+w` (or `Alt+Space` → **Layouts**) to switch per workspace:
 
-- **`bsp`** — alternating binary spiral with per-split ratios (like dwindle). The default.
-- **`master`** — dwm-style master + stack, resize with `Alt+Ctrl+h/l` or drag the divider.
-- **`monocle`** — focused pane fills the screen.
-- **`fibonacci`** — clockwise golden-ratio spiral.
-- **Custom Lua layouts** — because every tool in the Linux ecosystem needs to be hackable for some reason. If you want a weird layout, write it in Lua and drop it in `~/.config/bspmux/plugins/`.
+- **`bsp`**: alternating binary spiral with per-split ratios (like dwindle). The default.
+- **`master`**: dwm-style master + stack, resize with `Alt+Ctrl+h/l` or drag the divider.
+- **`monocle`**: focused pane fills the screen.
+- **`fibonacci`**: clockwise golden-ratio spiral.
+- **Custom Lua layouts**: because every tool in the Linux ecosystem needs to be hackable for some reason. If you want a weird layout, write it in Lua and drop it in `~/.config/bspmux/plugins/`.
 
 ![BSP Auto-Tiling and Status Bar](docs/screenshot-tiling.png)
 
@@ -131,7 +131,7 @@ Sessions are auto-numbered (`0`, `1`, `2`, ...) until you rename them from `Alt+
 When you spawn a new pane, `bspmux` picks its directory in this order:
 1. Explicit `cwd` from a Lua bind (if set)
 2. The workspace root (`Alt+d`, shown in the bar)
-3. The focused pane's live `/proc/<PID>/cwd` — so you don't end up back in whatever folder you originally launched `bspmux` from.
+3. The focused pane's live `/proc/<PID>/cwd`, so you don't end up back in whatever folder you originally launched `bspmux` from.
 
 State lives in `~/.local/share/bspmux/` (`state.json` and `sessions/<name>.json`).
 
@@ -225,11 +225,11 @@ end, { category = "Workflows", detail = "master + test runner" })
 
 Copy any of these into `~/.config/bspmux/plugins/` if you want them:
 
-- [`rice-bar.lua`](examples/plugins/rice-bar.lua) — top 3-slot bar, clickable pills, heavy dividers, and floating corner HUD
-- [`dwm.lua`](examples/plugins/dwm.lua) — dwm master + stack layout
-- [`fibonacci.lua`](examples/plugins/fibonacci.lua) — clockwise golden-ratio Fibonacci spiral
-- [`monocle.lua`](examples/plugins/monocle.lua) — full-screen monocle layout
-- [`centered.lua`](examples/plugins/centered.lua) — 3-column centered master
+- [`rice-bar.lua`](examples/plugins/rice-bar.lua): top 3-slot bar, clickable pills, heavy dividers, and floating corner HUD
+- [`dwm.lua`](examples/plugins/dwm.lua): dwm master + stack layout
+- [`fibonacci.lua`](examples/plugins/fibonacci.lua): clockwise golden-ratio Fibonacci spiral
+- [`monocle.lua`](examples/plugins/monocle.lua): full-screen monocle layout
+- [`centered.lua`](examples/plugins/centered.lua): 3-column centered master
 
 For pywal, see [`examples/pywal/colors-bspmux.lua`](examples/pywal/colors-bspmux.lua).
 
