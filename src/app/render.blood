@@ -18,6 +18,8 @@ pub fn App.render(
     let active_zoomed = false
     let active_root = ""
     let active_layout_badge = ""
+    let next_cached_leaves: Vec<LeafRect> = []
+    let next_multi_or_popup = false
 
     if app.active_ws_idx() is .Some(wi) {
         let s_idx = app.active_session_idx
@@ -31,8 +33,10 @@ pub fn App.render(
         let popup_open = app.popup_pane_id is .Some(_)
         if active_zoomed {
             if app.find_pane_idx(fp) is .Some(pi) {
+                next_multi_or_popup = popup_open
                 let dim_bg = app.config.ui.dim_inactive && popup_open
                 blit_pane(mut screen.grid, app.panes[pi], area, dim_bg)
+                next_cached_leaves.push(LeafRect { pane_id: fp, rect: area })
                 active_scroll = app.panes[pi].scroll_offset()
                 let c = app.panes[pi].term.cursor()
                 if c.visible && active_scroll == 0 && c.col < area.w && c.row < area.h {
@@ -57,7 +61,9 @@ pub fn App.render(
             }
             let focused_rect = lay.rect_of(fp)
             let multi_or_popup = popup_open || lay.leaves.len() > 1
+            next_multi_or_popup = multi_or_popup
             for lr in lay.leaves {
+                next_cached_leaves.push(lr)
                 if app.find_pane_idx(lr.pane_id) is .Some(pi) {
                     let is_focused = !popup_open && lr.pane_id == fp
                     let dim_this = app.config.ui.dim_inactive && multi_or_popup && !is_focused
@@ -212,7 +218,93 @@ pub fn App.render(
         let _ = host.show(mut screen, bytes)
         let _ = host.write(std.bytes.of_str("\x1b[?2026l"))
     }
+    app.cached_leaves = move next_cached_leaves
+    app.cached_multi_or_popup = next_multi_or_popup
+    app.last_frame_full = true
+    app.dirty_panes.clear()
     app.needs_render = false
+}
+
+/// Fine-grained fast path: updates only the panes that received PTY bytes
+/// directly in the existing grid without clearing the screen, recomputing
+/// layout, or redrawing dividers/status bar.
+pub fn App.render_dirty_panes(
+    mut app: App,
+    mut screen: terminal.Screen,
+    mut host: terminal.Host,
+    now_ns: u64,
+    rev: u64,
+) needs { std.sys.Fs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    if !app.last_frame_full
+        || !(app.overlay is .None)
+        || (app.popup_pane_id is .Some(_))
+        || app.overlay_widgets.len() > 0
+    {
+        app.render(mut screen, mut host, now_ns, rev)
+        return
+    }
+
+    let fp_opt = app.focused_pane_id()
+    let updated_any = false
+    let updated_focused = false
+    let cur_col: u64 = 0
+    let cur_row: u64 = 0
+    let cur_vis = false
+    let cur_shape = app.last_cursor_shape
+
+    for pid in app.dirty_panes {
+        for lr in app.cached_leaves {
+            if lr.pane_id != pid {
+                continue
+            }
+            if app.find_pane_idx(pid) is .Some(pi) {
+                let is_focused = match fp_opt {
+                    .Some(fp) => fp == pid
+                    .None => false
+                }
+                let dim_this = app.config.ui.dim_inactive && app.cached_multi_or_popup && !is_focused
+                blit_pane(mut screen.grid, app.panes[pi], lr.rect, dim_this)
+                updated_any = true
+                if is_focused {
+                    updated_focused = true
+                    let scroll = app.panes[pi].scroll_offset()
+                    let c = app.panes[pi].term.cursor()
+                    if c.visible && scroll == 0 && c.col < lr.rect.w && c.row < lr.rect.h {
+                        cur_col = lr.rect.x + c.col
+                        cur_row = lr.rect.y + c.row
+                        cur_vis = true
+                        cur_shape = vt_cursor_to_term(c.shape, c.blink)
+                    } else {
+                        cur_vis = false
+                    }
+                }
+            }
+            break
+        }
+    }
+
+    app.dirty_panes.clear()
+    if !updated_any {
+        return
+    }
+    if updated_focused {
+        if cur_vis {
+            terminal.set_cursor(mut screen.grid, cur_col, cur_row, true)
+        } else {
+            terminal.hide_cursor(mut screen.grid)
+        }
+        if cur_shape != app.last_cursor_shape {
+            let _ = host.set_cursor_shape(cur_shape)
+            app.last_cursor_shape = cur_shape
+        }
+    }
+
+    let bytes = screen.present(rev)
+    if bytes > 0 {
+        let _ = host.write(std.bytes.of_str("\x1b[?2026h"))
+        let _ = host.show(mut screen, bytes)
+        let _ = host.write(std.bytes.of_str("\x1b[?2026l"))
+    }
 }
 
 priv fn vt_cursor_to_term(shape: vt.CursorShape, blink: bool) -> terminal.CursorShape {

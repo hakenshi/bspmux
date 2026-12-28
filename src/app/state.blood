@@ -47,6 +47,10 @@ pub struct App {
     pub rows: u64
     pub running: bool
     pub needs_render: bool
+    pub dirty_panes: Vec<u64>
+    pub cached_leaves: Vec<LeafRect>
+    pub cached_multi_or_popup: bool
+    pub last_frame_full: bool
     pub save_due_ns: u64
     pub last_proc_ns: u64
     pub last_clock_ns: u64
@@ -54,6 +58,15 @@ pub struct App {
     pub toast: str
     pub toast_until_ns: u64
     pub last_cursor_shape: terminal.CursorShape
+}
+
+pub fn App.mark_pane_dirty(mut app: App, pane_id: u64) {
+    for existing in app.dirty_panes {
+        if existing == pane_id {
+            return
+        }
+    }
+    app.dirty_panes.push(pane_id)
 }
 
 pub fn App.pane_area(app: App) -> Rect {

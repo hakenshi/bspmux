@@ -178,6 +178,10 @@ priv fn run_main() -> u8 needs {
         rows: rows_u16.to_u64(),
         running: true,
         needs_render: true,
+        dirty_panes: [],
+        cached_leaves: [],
+        cached_multi_or_popup: false,
+        last_frame_full: false,
         save_due_ns: 0,
         last_proc_ns: now_ns,
         last_clock_ns: now_ns,
@@ -322,7 +326,7 @@ priv fn run_main() -> u8 needs {
             }
             if app.find_pane_idx(pe.token.raw) is .Some(pi) {
                 if app.panes[pi].drain_output(mut pty_rx, mut osc52_queue) {
-                    app.needs_render = true
+                    app.mark_pane_dirty(pe.token.raw)
                 }
             }
         }
@@ -348,18 +352,21 @@ priv fn run_main() -> u8 needs {
             break
         }
 
-        // Also check outer TTY winsize directly (handles SIGWINCH racing with Poll.wait in tiling WMs).
-        let live_ws = host.size()
-        if live_ws.ws_col > 0 && live_ws.ws_row > 0 {
-            let lc = live_ws.ws_col.to_u64()
-            let lr = live_ws.ws_row.to_u64()
-            if lc != app.cols || lr != app.rows {
-                app.cols = lc
-                app.rows = lr
-                screen.fit(live_ws.ws_col, live_ws.ws_row)
-                app.sync_active_layout_sizes()
-                app.schedule_debounced_save(tick_ns)
-                app.needs_render = true
+        // Also check outer TTY winsize directly on idle ticks or stdin bursts
+        // (avoids an ioctl syscall on every single PTY keystroke echo).
+        if read_any_stdin || poll_events.len() == 0 {
+            let live_ws = host.size()
+            if live_ws.ws_col > 0 && live_ws.ws_row > 0 {
+                let lc = live_ws.ws_col.to_u64()
+                let lr = live_ws.ws_row.to_u64()
+                if lc != app.cols || lr != app.rows {
+                    app.cols = lc
+                    app.rows = lr
+                    screen.fit(live_ws.ws_col, live_ws.ws_row)
+                    app.sync_active_layout_sizes()
+                    app.schedule_debounced_save(tick_ns)
+                    app.needs_render = true
+                }
             }
         }
 
@@ -394,10 +401,14 @@ priv fn run_main() -> u8 needs {
             }
         }
 
-        // 5. Render if dirty!
+        // 5. Fine-grained render: full frame only when layout/UI state changed;
+        // otherwise patch only the panes that received PTY output.
         if app.needs_render {
             rev += 1
             app.render(mut screen, mut host, tick_ns, rev)
+        } else if app.dirty_panes.len() > 0 {
+            rev += 1
+            app.render_dirty_panes(mut screen, mut host, tick_ns, rev)
         }
     }
 
