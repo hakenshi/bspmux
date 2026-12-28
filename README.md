@@ -244,9 +244,82 @@ Drop any plugin file into `~/.config/bspmux/plugins/` to add its layout to `Alt+
 - [`examples/plugins/centered.lua`](examples/plugins/centered.lua) — 3-column Centered Master for ultrawide monitors
 See [**`docs/lua-api.md`**](docs/lua-api.md) for the complete Lua API documentation (`theme`, `options`, `bind`, `layout`, `command`, `status`, `on`, `ctx`, and all imperative actions).
 
-### Installation
+---
 
-Download the binary from the github releases and it to your $PATH.
+## Install
+
+Single **2.7 MB** native Linux x86-64 binary linking only `libc.so.6` — **no Blood toolchain required** to run it.
+
+### Quick Install (recommended)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/hakenshi/bspmux/main/install.sh | sh
+```
+
+Verifies SHA-256 and installs `bspmux` into `~/.local/bin/bspmux` (override with `INSTALL_DIR=...`).
+
+### Direct Binary Download
+
+Grab `bspmux` (or `bspmux-linux-x86_64.tar.gz` + `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/hakenshi/bspmux/releases/latest), drop it in your `PATH`, and run:
+
+```sh
+curl -fsSL https://github.com/hakenshi/bspmux/releases/latest/download/bspmux -o ~/.local/bin/bspmux
+chmod +x ~/.local/bin/bspmux
+bspmux
+```
+
+### Build from Source
+
+Requires **Linux x86-64** (glibc 2.27+, Clang 16+) and **[Blood](https://github.com/anomalyco/blood) `0.0.25+`**:
+
+```sh
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
+export PATH="$HOME/.blood/bin:$PATH"
+
+git clone https://github.com/hakenshi/bspmux
+cd bspmux
+blood test
+blood build bspmux.main -o ~/.local/bin/bspmux
+```
+
+---
+
+## Architecture
+
+Built entirely in Blood using first-party packages (`pty`, `vt`, `terminal`, `lua`, `time`, `fuzzy`) — zero external C frameworks, zero daemon complexity, and compile-time linear resource safety:
+
+```text
+bspmux/
+├── main.blood             # Entry point, CLI, epoll multiplexing & SIGWINCH handling
+├── package.blood          # Blood manifest & explicit capability grants
+├── src/
+│   ├── bsp.blood          # Multi-layout engine (BSP, master, monocle, fibonacci & divider inference)
+│   ├── pane.blood         # Linear PTY + VT500 emulator, key/mouse/OSC 52/Mode 2048 routing
+│   ├── proc.blood         # Linux /proc/<pid> foreground tpgid, cwd, comm & cmdline reader
+│   ├── session.blood      # Atomic JSON session/workspace persistence & auto-restore
+│   ├── config.blood       # Embedded Lua VM (pkg/lua) for init.lua, plugins/*.lua, themes & hooks
+│   ├── palette.blood      # Fuzzy Command Palette, Session Switcher & inline prompts
+│   ├── render.blood       # Diff-encoded TUI compositor, green active junctions & status bar
+│   ├── app.blood          # Multi-session state machine & non-blocking pane teardown
+│   └── *_tests.blood      # Unit tests for BSP, /proc, MemFs persistence, Lua & renderer
+├── examples/
+│   └── plugins/
+│       ├── rice-bar.lua   # Full UI example: top 3-slot bar, clickable pills, heavy dividers & HUD
+│       ├── dwm.lua        # Example Lua plugin: dwm Master + Stack layout
+│       ├── fibonacci.lua  # Example Lua plugin: clockwise golden-ratio Fibonacci spiral
+│       ├── monocle.lua    # Example Lua plugin: full-screen Monocle layout
+│       └── centered.lua   # Example Lua plugin: 3-column Centered Master layout
+└── docs/
+    ├── lua-api.md             # Complete Lua configuration & plugin API guide
+    ├── demo.gif               # Real live PTY recording of bspmux
+    ├── ui-showcase.gif        # Real live capture: Lua UI, top bar, modules, Fibonacci & barless mode
+    ├── screenshot-tiling.png  # Real capture: BSP layout & status bar
+    ├── screenshot-palette.png # Real capture: fuzzy Command Palette (`Alt+Space`)
+    ├── screenshot-root.png    # Real capture: workspace root prompt (`Alt+d`)
+    └── screenshot-popup.png   # Real capture: Lua floating scratchpad popup
+```
+
+---
 
 ## License
 
