@@ -237,9 +237,7 @@ For pywal, see [`examples/pywal/colors-bspmux.lua`](examples/pywal/colors-bspmux
 
 ## Install
 
-It's a single **2.7 MB** Linux x86-64 binary linking only `libc.so.6`. You don't need Blood installed to run it.
-
-Grab it from [GitHub Releases](https://github.com/hakenshi/bspmux/releases/latest) and drop it in your `$PATH`:
+Grab the binary from [GitHub Releases](https://github.com/hakenshi/bspmux/releases/latest) and drop it in your `$PATH`:
 
 ```sh
 curl -fsSL https://github.com/hakenshi/bspmux/releases/latest/download/bspmux -o ~/.local/bin/bspmux
@@ -249,7 +247,7 @@ bspmux
 
 ### Build from source
 
-Needs **Linux x86-64** (glibc 2.27+, Clang 16+) and **[Blood](https://github.com/anomalyco/blood) `0.0.25+`**:
+Requires **[Blood](https://github.com/anomalyco/blood) `0.0.25+`**:
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
