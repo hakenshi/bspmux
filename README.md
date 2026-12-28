@@ -2,7 +2,7 @@
 
 # bspmux
 
-**A lean, zero-leader-key, BSP tiling terminal multiplexer written in [Blood](https://github.com/anomalyco/blood).**
+**A tiling terminal multiplexer written in [Blood](https://github.com/anomalyco/blood).**
 
 [![Built with Blood](https://img.shields.io/badge/built%20with-Blood%200.0.25-50dc78?style=flat-square&logoColor=white)](https://github.com/anomalyco/blood)
 [![Binary Size](https://img.shields.io/badge/binary-2.7%20MB%20native-74c2d6?style=flat-square)](#install)
