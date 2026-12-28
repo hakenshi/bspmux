@@ -21,49 +21,72 @@
 
 ---
 
-## Philosophy
+## Use bspmux if:
 
-**`bspmux`** brings the ergonomics of a **binary space partitioning tiling window manager** directly into your terminal — no leader-key chords, no modal command lines, no external plugin managers, and no background daemon overhead.
+- You don't want to configure your terminal multiplexer.
+- You want a tool with good defaults out of the box.
+- You think that the other options around kinda don't really resonate with you.
+- You want something new and fresh minded with ui/ux in mind.
+- You like things that do one thing and do it well.
+- You don't like bloated software.
+- You think that prefix keys are weird.
 
-Everything compiles into a single **2.7 MB** native binary linking only `libc.so.6`, with compile-time linear PTY ownership (zero leaked descriptors or orphaned child processes) and a built-in Lua runtime for themes, hooks, status widgets, and plugins.
+## Why this thing even exists?
+
+Because i find tmux or zellij bloated and i don't really like them. Don't get me wrong, they are both incredible pieces of software, also, kudos for the developers that made these tools possible in the first place, but, i still think that tmux is a bit old, bloated and it cames from a different time. Many of its features follow a philosophy that i don't agree, specially the idea that "the software should be naked, if you want some kind of ergonomics you have to configured it yourself either with a file or with plugins" and i find this a bit annoying from time to time.
+That's why i incorporated the things i like from window managers i like and used in the past (Hyprland and BSPWM) into this project, because, that's kinda how i see terminal multiplexers.
+They turn your terminal into a sort off window manager, and tmux is like i3 to me and it doenst really have automatic window partitioning, i have to do it by hand. With a prefix.
+
+And i don't like this.
 
 ---
 
 ## Features
 
-### 1. Multi-Layout Auto-Tiling &amp; Spartan Status Bar
+### 1. Multi-Layout Auto-Tiling
 
 Press `Alt+Enter` to split automatically and `Alt+w` (or `Alt+Space` → **Layouts**) to switch layouts per workspace on the fly:
 
-- **`bsp`** — alternating binary spiral (`Vertical → Horizontal → Vertical → Horizontal`) with per-split ratios
-- **`master`** — dwm-style Master + Stack with adjustable master ratio (`Alt+Ctrl+h/l` or mouse divider drag)
-- **`monocle`** — focused pane fills 100% of the screen (`Alt+h/j/k/l` cycles panes, status bar shows `monocle 2/3`)
-- **`fibonacci`** — true clockwise golden-ratio spiral (`Left → Top → Right → Bottom`, curling inward by `1/φ ≈ 0.618`)
-- **Custom Lua layouts** — write any tiling algorithm in ~15 lines of Lua via `bspmux.layout(name, fn)` (connected `│ ─ ├ ┤ ┬ ┴ ┼` dividers and emerald focus highlights are inferred automatically!)
+Included by default:
+- **`bsp`** — alternating binary spiral with per-split ratios. See dwindle.
+
+Included via plugins:
+- **`master`** — dwm-style Master + Stack with adjustable master ratio
+- **`monocle`** — focused pane fills 100% of the screen
+- **`fibonacci`** — clockwise golden-ratio spiral layout
+- **`custom`** - this thing is hackeable, because, every tool in the linux ecosystem needs to be hackeable for some reason. So, since i don't use any of these layouts above, i made them into plugins that you can install by just copying the code into your own configuration.
 
 ![BSP Auto-Tiling and Status Bar](docs/screenshot-tiling.png)
 
 ---
 
-### 2. Fuzzy Command Palette &amp; Instant Session Switcher
+### 2. Fuzzy Command Palette
 
-Zero cryptic command prompts. Press `Alt+Space` to open a centered borderless fuzzy Command Palette grouped by **Sessions**, **Workspaces**, **Pane**, **Binds**, **Plugins**, and **System** — or press `Alt+s` to jump straight to the Session Switcher (`Ctrl+n` new, `Ctrl+r` rename, `Ctrl+d` delete). Open sessions stay live in memory for instant switching.
+Press `Alt+Space` to open a centered borderless fuzzy Command Palette grouped by **Sessions**, **Workspaces**, **Pane**, **Binds**, **Plugins**, and **System**
+
+## 3. Instant Session Switcher
+
+or press `Alt+s` to jump straight to the Session Switcher (`Ctrl+n` new, `Ctrl+r` rename, `Ctrl+d` delete). Open sessions stay live in memory for instant switching.
 
 ![Fuzzy Command Palette](docs/screenshot-palette.png)
 
 ---
 
-### 3. Workspace Root &amp; Native `/proc` Session Revive
+### 3. Workspace Root
 
-Press `Alt+d` to pin a **Workspace Root** per workspace — or leave it unset to inherit the focused pane's live `/proc/<PID>/cwd` automatically. Every layout mutation writes atomically to `~/.local/share/bspmux/sessions/`, so relaunching `bspmux` from anywhere restores your workspaces, splits, working directories, and running foreground applications automatically.
+Press `Alt+d` to pin a **Workspace Root** per workspace or leave it unset to inherit the focused pane's live current working directory automatically.
 
 ![Workspace Root Prompt](docs/screenshot-root.png)
+
+## 4. Native Session Restore
+
+Every layout mutation writes atomically to `~/.local/share/bspmux/sessions/`, so relaunching `bspmux` from anywhere restores your workspaces, splits, working directories, and running foreground applications automatically.
 
 ---
 
 ### 4. Embedded Lua Config, Plugins &amp; Scratchpad Popups
 
-Works with zero configuration out of the box. When you want custom themes, behavior options, Command Palette actions, reactive status bar widgets, lifecycle hooks, or floating scratchpad popups, drop `~/.config/bspmux/init.lua` and any files into `~/.config/bspmux/plugins/*.lua` — evaluated by Blood's built-in `pkg/lua` VM with automatic discovery and live hot-reload.
+Works with zero configuration out of the box. If you want custom themes, behavior options, Command Palette actions, reactive status bar widgets, lifecycle hooks, or floating scratchpad popups, drop `~/.config/bspmux/init.lua` and any files into `~/.config/bspmux/plugins/*.lua`.
 
 ![Lua Floating Scratchpad Popup](docs/screenshot-popup.png)
 
@@ -73,13 +96,10 @@ Works with zero configuration out of the box. When you want custom themes, behav
 
 | Capability | Details |
 |---|---|
-| **Zero-Leader Ergonomics** | Direct `Alt+*` bindings for splits, layout cycling (`Alt+w`), focus, swap, resize, zoom, workspaces, palette, and session switching — `0 ms` Escape latency for editors. |
-| **Multi-Layout Engine** | Built-in `bsp`, `master`, `monocle`, and `fibonacci` layouts saved per workspace — plus custom Lua layouts with automatic Unicode T-junction divider inference. |
+| Direct `Alt+*` bindings for splits, layout cycling (`Alt+w`), focus, swap, resize, zoom, workspaces, palette, and session switching. |
 | **Modern Terminal Protocols** | Native Kitty keyboard protocol handling, OSC 52 clipboard passthrough, mouse forwarding &amp; divider drag, and DEC Mode `2048` in-band resize for instant Neovim 0.13 redraws. |
 | **Full Lua UI &amp; Plugin System** | Customize every piece of the UI in Lua: top/bottom/hidden 3-slot modular bar (`left`/`center`/`right`), clickable multi-span modules (`on_click`), divider styles (`thin`/`heavy`/`double`/`dashed`/`none`), modal alignment &amp; rounded/sharp borders, outer gaps, floating overlay widgets, custom layouts, commands, and hooks. |
-| **Crash-Safe Atomic Persistence** | Event-driven atomic temp-file + `rename` JSON snapshots with `/proc` foreground inspection so sessions survive restarts with zero setup. |
-| **Linear Resource Safety** | Every PTY is tracked as a `linear` value in Blood's type system — closing panes reap asynchronously with zero leaked file descriptors or zombie shells. |
-| **Measured Footprint** | **2.63 MB** native binary · **1** shared library (`libc.so.6`) · **3.8 ms** cold start to live prompt · **4.89 MB** idle RSS (1 pane) · **17.2 ms** for 50k VT lines (`AMD Ryzen 7 5700X`, `120×35` PTY). |
+| **Linear Resource Safety** | Every PTY is tracked as a `linear` value in Blood's type system, closing panes reap asynchronously with zero leaked file descriptors or zombie shells. |
 
 ---
 
@@ -96,7 +116,7 @@ No prefixes, no modal command line, no keybind config boilerplate:
 | `Alt + Shift + h / j / k / l` | Swap focused pane with neighbor |
 | `Alt + Ctrl + h / j / k / l` | Resize nearest split ratio |
 | `Alt + f` | Zoom / unzoom focused pane |
-| `Alt + w` | Cycle workspace layout (`bsp → master → monocle → fibonacci → Lua layouts`) |
+| `Alt + w` | Cycle workspace layout |
 | `Alt + 1..9` | Switch to workspace `1..9` (created on demand if empty) |
 | `Alt + Shift + 1..9` | Move focused pane to workspace `1..9` |
 | `Alt + Space` | Open **Command Palette** (fuzzy search across everything) |
@@ -224,7 +244,7 @@ Drop any plugin file into `~/.config/bspmux/plugins/` to add its layout to `Alt+
 - [`examples/plugins/centered.lua`](examples/plugins/centered.lua) — 3-column Centered Master for ultrawide monitors
 
 ```text
-  dwm (master + stack)        fibonacci (golden 0.618)         monocle
+  dwm (master + stack)        fibonacci         monocle
 ┌──────────────┬────────┐   ┌──────────────┬───────────┐   ┌───────────────────────┐
 │              │   2    │   │              │     2     │   │                       │
 │      1       ├────────┤   │      1       ├────┬──────┤   │    focused pane       │
@@ -271,53 +291,9 @@ curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
-### Build &amp; Install
+### Installation
 
-```sh
-git clone https://github.com/hakenshi/bspmux
-cd bspmux
-blood test
-blood build bspmux.main -o ~/.local/bin/bspmux
-```
-
----
-
-## Architecture
-
-Built entirely in Blood using first-party packages (`pty`, `vt`, `terminal`, `lua`, `time`, `fuzzy`) — zero external C frameworks, zero daemon complexity, and compile-time linear resource safety:
-
-```text
-bspmux/
-├── main.blood             # Entry point, CLI, epoll multiplexing & SIGWINCH handling
-├── package.blood          # Blood manifest & explicit capability grants
-├── src/
-│   ├── bsp.blood          # Multi-layout engine (BSP, master, monocle, fibonacci & divider inference)
-│   ├── pane.blood         # Linear PTY + VT500 emulator, key/mouse/OSC 52/Mode 2048 routing
-│   ├── proc.blood         # Linux /proc/<pid> foreground tpgid, cwd, comm & cmdline reader
-│   ├── session.blood      # Atomic JSON session/workspace persistence & auto-restore
-│   ├── config.blood       # Embedded Lua VM (pkg/lua) for init.lua, plugins/*.lua, themes & hooks
-│   ├── palette.blood      # Fuzzy Command Palette, Session Switcher & inline prompts
-│   ├── render.blood       # Diff-encoded TUI compositor, green active junctions & status bar
-│   ├── app.blood          # Multi-session state machine & non-blocking pane teardown
-│   └── *_tests.blood      # Unit tests for BSP, /proc, MemFs persistence, Lua & renderer
-├── examples/
-│   └── plugins/
-│       ├── rice-bar.lua   # Full UI example: top 3-slot bar, clickable pills, heavy dividers & HUD
-│       ├── dwm.lua        # Example Lua plugin: dwm Master + Stack layout
-│       ├── fibonacci.lua  # Example Lua plugin: clockwise golden-ratio Fibonacci spiral
-│       ├── monocle.lua    # Example Lua plugin: full-screen Monocle layout
-│       └── centered.lua   # Example Lua plugin: 3-column Centered Master layout
-└── docs/
-    ├── lua-api.md             # Complete Lua configuration & plugin API guide
-    ├── demo.gif               # Real live PTY recording of bspmux
-    ├── ui-showcase.gif        # Real live capture: Lua UI, top bar, modules, Fibonacci & barless mode
-    ├── screenshot-tiling.png  # Real capture: BSP layout & status bar
-    ├── screenshot-palette.png # Real capture: fuzzy Command Palette (`Alt+Space`)
-    ├── screenshot-root.png    # Real capture: workspace root prompt (`Alt+d`)
-    └── screenshot-popup.png   # Real capture: Lua floating scratchpad popup
-```
-
----
+Download the binary from the github releases and it to your $PATH.
 
 ## License
 
