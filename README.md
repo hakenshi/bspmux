@@ -263,46 +263,6 @@ blood build bspmux.main -o ~/.local/bin/bspmux
 
 ---
 
-## Architecture
-
-Nothing fancy — just Blood with its first-party packages (`pty`, `vt`, `terminal`, `lua`, `time`, `fuzzy`) and no daemon:
-
-```text
-bspmux/
-├── main.blood             # Entry point, CLI, epoll loop & SIGWINCH
-├── package.blood          # Manifest & capability grants
-├── src/
-│   ├── bsp.blood          # Layouts (bsp, master, monocle, fibonacci & divider inference)
-│   ├── pane.blood         # PTY + VT emulator, keys, mouse, OSC 52 & Mode 2048
-│   ├── proc.blood         # Linux /proc/<pid> reader (tpgid, cwd, comm, cmdline)
-│   ├── session.blood      # Atomic JSON session persistence & restore
-│   ├── palette.blood      # Fuzzy Command Palette, Session Switcher & prompts
-│   ├── config/
-│   │   ├── types.blood    # Config, Theme, BarConfig, UiConfig & parsers
-│   │   ├── prelude.blood  # Embedded Lua prelude (bspmux.*)
-│   │   ├── decode.blood   # Lua table decoders & plugin loader
-│   │   └── runtime.blood  # Live Lua VM runtime
-│   ├── render/
-│   │   ├── pane.blood     # Cell blitting, selection, dimming & dividers
-│   │   ├── bar.blood      # 3-slot status bar, clickable modules & widgets
-│   │   └── modals.blood   # Palette, prompts & popups
-│   ├── app/
-│   │   ├── state.blood    # App, Session, Workspace & pane lifecycle
-│   │   ├── layouts.blood  # Layout switching, splitting, focus, zoom & popups
-│   │   ├── plugins.blood  # Hot-reload, status refresh, Lua actions & hooks
-│   │   ├── sessions.blood # Save, restore, switching, rename/delete & reap
-│   │   ├── palette.blood  # Palette items, actions & prompt openers
-│   │   ├── input.blood    # Keyboard, overlay & mouse routing
-│   │   └── render.blood   # Compositor pass & shutdown
-│   └── *_tests.blood      # Unit tests
-├── examples/
-│   ├── plugins/           # Example Lua layouts & bar configs
-│   └── pywal/             # Pywal template
-└── docs/                  # Lua API docs & real PTY screenshots/GIFs
-```
-
----
-
 ## License
 
 MIT
