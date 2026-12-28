@@ -31,6 +31,18 @@ And I don't like that.
 
 ---
 
+## Install
+
+Grab the binary from [GitHub Releases](https://github.com/hakenshi/bspmux/releases/latest) and drop it in your `$PATH`:
+
+```sh
+curl -fsSL https://github.com/hakenshi/bspmux/releases/latest/download/bspmux -o ~/.local/bin/bspmux
+chmod +x ~/.local/bin/bspmux
+bspmux
+```
+
+---
+
 ## Features
 
 ### 1. Auto-Tiling (and other layouts)
@@ -225,17 +237,7 @@ For pywal, see [`examples/pywal/colors-bspmux.lua`](examples/pywal/colors-bspmux
 
 ---
 
-## Install
-
-Grab the binary from [GitHub Releases](https://github.com/hakenshi/bspmux/releases/latest) and drop it in your `$PATH`:
-
-```sh
-curl -fsSL https://github.com/hakenshi/bspmux/releases/latest/download/bspmux -o ~/.local/bin/bspmux
-chmod +x ~/.local/bin/bspmux
-bspmux
-```
-
-### Build from source
+## Build from source
 
 Requires **[Blood](https://github.com/anomalyco/blood) `0.0.25+`**:
 
