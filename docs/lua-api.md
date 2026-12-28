@@ -309,6 +309,7 @@ bspmux.ui({
   popup_title_bar     = true,      -- show/hide popup top header bar
   outer_gap_x         = 0,         -- 0..16 horizontal viewport padding
   outer_gap_y         = 0,         -- 0..8 vertical viewport padding (or `outer_gap = N`)
+  dim_inactive        = true,      -- dim unfocused panes so the active window stands out immediately
 })
 ```
 

@@ -86,8 +86,21 @@ priv fn selection_contains(sel: vt.Selection, abs_row: u64, col: u64) -> bool {
     true
 }
 
-/// Blits a pane's `vt.Terminal` viewport into `g` at `rect`.
-pub fn blit_pane(mut g: terminal.Grid, pane: Pane, rect: Rect) {
+priv fn pane_cell_style(st: terminal.Style, is_sel: bool, dim: bool) -> terminal.Style {
+    let attr = st.attr
+    if dim {
+        attr = terminal.attr_with(attr, terminal.ATTR_DIM)
+    }
+    if is_sel {
+        attr = terminal.attr_with(attr, terminal.ATTR_REVERSE)
+    }
+    if attr == st.attr { st } else { terminal.Style { attr, ..st } }
+}
+
+/// Blits a pane's `vt.Terminal` viewport strictly clipped inside `rect`.
+/// Wide glyphs at the right edge are replaced with a space so they can never
+/// bleed across dividers or into neighboring panes.
+pub fn blit_pane(mut g: terminal.Grid, pane: Pane, rect: Rect, dim: bool = false) {
     if rect.w == 0 || rect.h == 0 {
         return
     }
@@ -118,6 +131,12 @@ pub fn blit_pane(mut g: terminal.Grid, pane: Pane, rect: Rect) {
                 .Some(s) => selection_contains(s, abs_r, c)
                 .None => false
             }
+            // Prevent 2-column glyphs from spilling across this pane's right boundary.
+            if w is .Wide && (c + 1 >= max_c || dst_x + 1 >= g.cols) {
+                let st = vt_style_to_term(pane.term.style_at(r, c))
+                terminal.put_char(mut g, dst_x, dst_y, space, pane_cell_style(st, is_sel, dim))
+                continue
+            }
             let content = cell.content()
             match content {
                 .Empty => {
@@ -126,33 +145,28 @@ pub fn blit_pane(mut g: terminal.Grid, pane: Pane, rect: Rect) {
                     } else {
                         vt_style_to_term(pane.term.style_at(r, c))
                     }
-                    let eff = if is_sel { terminal.Style { attr: terminal.attr_with(st.attr, terminal.ATTR_REVERSE), ..st } } else { st }
-                    terminal.put_char(mut g, dst_x, dst_y, space, eff)
+                    terminal.put_char(mut g, dst_x, dst_y, space, pane_cell_style(st, is_sel, dim))
                 }
                 .BgPalette(idx) => {
                     let st = terminal.style_fg_bg(terminal.Color.Default, terminal.Color.Palette { idx })
-                    let eff = if is_sel { terminal.Style { attr: terminal.attr_with(st.attr, terminal.ATTR_REVERSE), ..st } } else { st }
-                    terminal.put_char(mut g, dst_x, dst_y, space, eff)
+                    terminal.put_char(mut g, dst_x, dst_y, space, pane_cell_style(st, is_sel, dim))
                 }
                 .BgRgb { r: cr, g: cg, b: cb } => {
                     let st = terminal.style_fg_bg(terminal.Color.Default, terminal.rgb(cr, cg, cb))
-                    let eff = if is_sel { terminal.Style { attr: terminal.attr_with(st.attr, terminal.ATTR_REVERSE), ..st } } else { st }
-                    terminal.put_char(mut g, dst_x, dst_y, space, eff)
+                    terminal.put_char(mut g, dst_x, dst_y, space, pane_cell_style(st, is_sel, dim))
                 }
                 .Scalar(cp) => {
                     let st = vt_style_to_term(pane.term.style_at(r, c))
-                    let eff = if is_sel { terminal.Style { attr: terminal.attr_with(st.attr, terminal.ATTR_REVERSE), ..st } } else { st }
                     let ch = std.text.Char.check(cp) ?? space
-                    terminal.put_char(mut g, dst_x, dst_y, ch, eff)
+                    terminal.put_char(mut g, dst_x, dst_y, ch, pane_cell_style(st, is_sel, dim))
                 }
                 .Grapheme(_) => {
                     let st = vt_style_to_term(pane.term.style_at(r, c))
-                    let eff = if is_sel { terminal.Style { attr: terminal.attr_with(st.attr, terminal.ATTR_REVERSE), ..st } } else { st }
                     let cluster = pane.term.grapheme_at(r, c)
                     if cluster.len() > 0 {
-                        terminal.put_grapheme(mut g, dst_x, dst_y, cluster, eff)
+                        terminal.put_grapheme(mut g, dst_x, dst_y, cluster, pane_cell_style(st, is_sel, dim))
                     } else {
-                        terminal.put_char(mut g, dst_x, dst_y, space, eff)
+                        terminal.put_char(mut g, dst_x, dst_y, space, pane_cell_style(st, is_sel, dim))
                     }
                 }
             }
@@ -265,7 +279,7 @@ pub fn draw_dividers(
     }
 
     let dim_st = terminal.style_fg(theme.border_dim)
-    let act_st = terminal.style_fg(theme.border_active)
+    let act_st = terminal.style_full(theme.border_active, terminal.Color.Default, terminal.ATTR_BOLD)
 
     // Second pass: compute 4-neighbor connections so T-junctions & crosses connect cleanly.
     for ly in 0..area.h {

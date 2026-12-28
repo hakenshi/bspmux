@@ -203,6 +203,7 @@ pub struct UiConfig {
     pub popup_title_bar: bool = true
     pub outer_gap_x: u64 = 0
     pub outer_gap_y: u64 = 0
+    pub dim_inactive: bool = true
 }
 
 @derive(Eq)
@@ -1628,6 +1629,8 @@ priv fn apply_ui_table(mut ui_cfg: UiConfig, val: lua.Value) {
                         ui_cfg.outer_gap_x = n.to_u64()
                         ui_cfg.outer_gap_y = n.to_u64()
                     }
+                } else if k == "dim_inactive" {
+                    if e.value.as_bool() is .Some(b) { ui_cfg.dim_inactive = b }
                 }
             }
         }

@@ -471,6 +471,10 @@ pub fn App.close_pane_by_id(
     mut poller: std.sys.Poller,
     pane_id: u64,
 ) needs { std.sys.Poll, pty.PtySys, std.os.Libc } {
+    if app.selecting_pane == .Some(pane_id) {
+        app.selecting_pane = .None
+        app.sel_moved = false
+    }
     let .Some(idx) = app.find_pane_idx(pane_id) else {
         return
     }
@@ -2279,9 +2283,11 @@ pub fn App.render(
         let ws_lay_name = app.sessions[s_idx].workspaces[wi].layout.clone()
         let ws_pids = app.sessions[s_idx].workspaces[wi].tree.pane_ids()
 
+        let popup_open = app.popup_pane_id is .Some(_)
         if active_zoomed {
             if app.find_pane_idx(fp) is .Some(pi) {
-                blit_pane(mut screen.grid, app.panes[pi], area)
+                let dim_bg = app.config.ui.dim_inactive && popup_open
+                blit_pane(mut screen.grid, app.panes[pi], area, dim_bg)
                 active_scroll = app.panes[pi].scroll_offset()
                 let c = app.panes[pi].term.cursor()
                 if c.visible && active_scroll == 0 && c.col < area.w && c.row < area.h {
@@ -2305,9 +2311,12 @@ pub fn App.render(
                 }
             }
             let focused_rect = lay.rect_of(fp)
+            let multi_or_popup = popup_open || lay.leaves.len() > 1
             for lr in lay.leaves {
                 if app.find_pane_idx(lr.pane_id) is .Some(pi) {
-                    blit_pane(mut screen.grid, app.panes[pi], lr.rect)
+                    let is_focused = !popup_open && lr.pane_id == fp
+                    let dim_this = app.config.ui.dim_inactive && multi_or_popup && !is_focused
+                    blit_pane(mut screen.grid, app.panes[pi], lr.rect, dim_this)
                     if lr.pane_id == fp {
                         active_scroll = app.panes[pi].scroll_offset()
                         let c = app.panes[pi].term.cursor()
