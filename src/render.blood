@@ -318,40 +318,9 @@ pub fn draw_dividers(
                 .None => false
             }
             let st = if is_active { act_st } else { dim_st }
-            let glyph = if is_active && style is .Thin {
-                match focused_rect {
-                    .Some(fr) => directional_active_glyph(conn, cx, cy, fr, style)
-                    .None => divider_glyph_for_mask(conn, style)
-                }
-            } else {
-                divider_glyph_for_mask(conn, style)
-            }
-            terminal.put_char(mut g, cx, cy, glyph, st)
+            terminal.put_char(mut g, cx, cy, divider_glyph_for_mask(conn, style), st)
         }
     }
-}
-
-/// For straight active borders in `.Thin` style, hugs the side facing the focused pane
-/// (`▏` left, `▕` right, `▔` above, `▁` below) so even 2-pane splits are unmistakably clear.
-priv fn directional_active_glyph(conn: u8, cx: u64, cy: u64, fr: Rect, style: DividerStyle) -> std.text.Char {
-    let is_vert = (conn & 3) != 0 && (conn & 12) == 0
-    let is_horiz = (conn & 12) != 0 && (conn & 3) == 0
-    if is_vert {
-        if fr.x + fr.w == cx {
-            return std.text.Char(0x258F) // ▏ hugs left pane
-        }
-        if cx + 1 == fr.x {
-            return std.text.Char(0x2595) // ▕ hugs right pane
-        }
-    } else if is_horiz {
-        if fr.y + fr.h == cy {
-            return std.text.Char(0x2594) // ▔ hugs top pane
-        }
-        if cy + 1 == fr.y {
-            return std.text.Char(0x2581) // ▁ hugs bottom pane
-        }
-    }
-    divider_glyph_for_mask(conn, style)
 }
 
 @derive(Eq, Show)
