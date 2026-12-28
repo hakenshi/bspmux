@@ -1,0 +1,238 @@
+namespace bspmux
+
+pub fn App.render(
+    mut app: App,
+    mut screen: terminal.Screen,
+    mut host: terminal.Host,
+    now_ns: u64,
+    rev: u64,
+) needs { std.sys.Fs, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    terminal.clear(mut screen.grid)
+    let area = app.pane_area()
+
+    let cur_col: u64 = 0
+    let cur_row: u64 = 0
+    let cur_vis = false
+    let cur_shape = terminal.CursorShape.Default
+    let active_scroll: u64 = 0
+    let active_zoomed = false
+    let active_root = ""
+    let active_layout_badge = ""
+
+    if app.active_ws_idx() is .Some(wi) {
+        let s_idx = app.active_session_idx
+        active_zoomed = app.sessions[s_idx].workspaces[wi].zoomed
+        let raw_root = app.sessions[s_idx].workspaces[wi].root.clone()
+        active_root = if raw_root.len() > 0 { shorten_home(raw_root, app.home) } else { "" }
+        let fp = app.sessions[s_idx].workspaces[wi].focused_pane
+        let ws_lay_name = app.sessions[s_idx].workspaces[wi].layout.clone()
+        let ws_pids = app.sessions[s_idx].workspaces[wi].tree.pane_ids()
+
+        let popup_open = app.popup_pane_id is .Some(_)
+        if active_zoomed {
+            if app.find_pane_idx(fp) is .Some(pi) {
+                let dim_bg = app.config.ui.dim_inactive && popup_open
+                blit_pane(mut screen.grid, app.panes[pi], area, dim_bg)
+                active_scroll = app.panes[pi].scroll_offset()
+                let c = app.panes[pi].term.cursor()
+                if c.visible && active_scroll == 0 && c.col < area.w && c.row < area.h {
+                    cur_col = area.x + c.col
+                    cur_row = area.y + c.row
+                    cur_vis = true
+                    cur_shape = vt_cursor_to_term(c.shape, c.blink)
+                }
+            }
+        } else {
+            let lay = app.compute_workspace_layout(s_idx, wi, area)
+            if ws_lay_name != "bsp" {
+                if lay.leaves.len() == 1 && ws_pids.len() > 1 {
+                    let pos: u64 = 1
+                    for i in 0..ws_pids.len() {
+                        if ws_pids[i] == fp { pos = i + 1; break }
+                    }
+                    active_layout_badge = "${ws_lay_name} ${pos}/${ws_pids.len()}"
+                } else {
+                    active_layout_badge = ws_lay_name.clone()
+                }
+            }
+            let focused_rect = lay.rect_of(fp)
+            let multi_or_popup = popup_open || lay.leaves.len() > 1
+            for lr in lay.leaves {
+                if app.find_pane_idx(lr.pane_id) is .Some(pi) {
+                    let is_focused = !popup_open && lr.pane_id == fp
+                    let dim_this = app.config.ui.dim_inactive && multi_or_popup && !is_focused
+                    blit_pane(mut screen.grid, app.panes[pi], lr.rect, dim_this)
+                    if lr.pane_id == fp {
+                        active_scroll = app.panes[pi].scroll_offset()
+                        let c = app.panes[pi].term.cursor()
+                        if c.visible && active_scroll == 0 && c.col < lr.rect.w && c.row < lr.rect.h {
+                            cur_col = lr.rect.x + c.col
+                            cur_row = lr.rect.y + c.row
+                            cur_vis = true
+                            cur_shape = vt_cursor_to_term(c.shape, c.blink)
+                        }
+                    }
+                }
+            }
+            draw_dividers(mut screen.grid, area, lay.dividers, focused_rect, app.config.theme, app.config.ui.dividers)
+        }
+    }
+
+    // Floating overlay Lua widgets (anchored anywhere on the viewport)
+    let all_hits: Vec<BarHitRegion> = []
+    if app.overlay_widgets.len() > 0 {
+        let whits = draw_overlay_widgets(mut screen.grid, area, app.overlay_widgets, app.config.theme)
+        for h in move whits {
+            all_hits.push(move h)
+        }
+    }
+
+    // Floating popup pane if open.
+    if app.popup_pane_id is .Some(ppid) {
+        if app.find_pane_idx(ppid) is .Some(pi) {
+            let inner = draw_popup_pane(
+                mut screen.grid,
+                area,
+                app.panes[pi],
+                app.popup_label,
+                app.config.options.popup_width,
+                app.config.options.popup_height,
+                app.config.theme,
+                app.config.ui,
+            )
+            active_scroll = app.panes[pi].scroll_offset()
+            let c = app.panes[pi].term.cursor()
+            if c.visible && active_scroll == 0 && c.col < inner.w && c.row < inner.h {
+                cur_col = inner.x + c.col
+                cur_row = inner.y + c.row
+                cur_vis = true
+                cur_shape = vt_cursor_to_term(c.shape, c.blink)
+            } else {
+                cur_vis = false
+            }
+        }
+    }
+
+    // Modular Status Bar (top, bottom, or hidden)
+    if !(app.config.bar.position is .None) {
+        let ws_tabs: Vec<StatusBarWs> = []
+        let s_idx = app.active_session_idx
+        let active_ws_num = app.sessions[s_idx].active_workspace
+        for ws in app.sessions[s_idx].workspaces {
+            ws_tabs.push(StatusBarWs {
+                number: ws.number,
+                label: app.workspace_label(ws),
+                active: ws.number == active_ws_num,
+            })
+        }
+        let active_toast = if app.toast.len() > 0 && now_ns < app.toast_until_ns {
+            app.toast.clone()
+        } else {
+            ""
+        }
+        let focused_cwd_short = if app.focused_pane_id() is .Some(fpid) {
+            if app.find_pane_idx(fpid) is .Some(fpi) && app.panes[fpi].cwd.len() > 0 {
+                shorten_home(app.panes[fpi].cwd, app.home)
+            } else {
+                ""
+            }
+        } else {
+            ""
+        }
+        let active_pane_count: u64 = if app.active_ws_idx() is .Some(wi2) {
+            app.sessions[s_idx].workspaces[wi2].tree.pane_count()
+        } else {
+            0
+        }
+        let bhits = draw_status_bar(mut screen.grid, StatusBarInfo {
+            session_name: app.sessions[s_idx].name.clone(),
+            workspaces: move ws_tabs,
+            workspace_root_short: active_root,
+            focused_cwd_short,
+            pane_count: active_pane_count,
+            layout_badge: active_layout_badge,
+            zoomed: active_zoomed,
+            scroll_offset: active_scroll,
+            toast: active_toast,
+            plugin_segments: app.plugin_status.clone(),
+            custom_modules: app.custom_modules.clone(),
+            clock_text: app.clock_text.clone(),
+            hostname: app.hostname.clone(),
+            show_clock: app.config.options.status_clock,
+            show_host: app.config.options.status_host,
+        }, app.config.theme, app.config.bar)
+        for h in move bhits {
+            all_hits.push(move h)
+        }
+    }
+    app.bar_hits = move all_hits
+
+    // Overlay modal (Command Palette / Session Switcher / Prompt)
+    match app.overlay {
+        .None => ()
+        .Palette { query, selected, sessions_only } => {
+            let items = app.build_palette_items(sessions_only)
+            let filtered = filter_palette_items(items, query)
+            let sel = if filtered.len() == 0 {
+                0
+            } else if selected < filtered.len() {
+                selected
+            } else {
+                filtered.len() - 1
+            }
+            let pos = draw_palette_modal(mut screen.grid, area, sessions_only, query, sel, items, filtered, app.config.theme, app.config.ui)
+            cur_col = pos.0
+            cur_row = pos.1
+            cur_vis = true
+            cur_shape = terminal.CursorShape.Bar
+        }
+        .Prompt { title, hint, value, .. } => {
+            let pos = draw_prompt_modal(mut screen.grid, area, title, hint, value, app.config.theme, app.config.ui)
+            cur_col = pos.0
+            cur_row = pos.1
+            cur_vis = true
+            cur_shape = terminal.CursorShape.Bar
+        }
+    }
+
+    if cur_vis {
+        terminal.set_cursor(mut screen.grid, cur_col, cur_row, true)
+    } else {
+        terminal.hide_cursor(mut screen.grid)
+    }
+    if cur_shape != app.last_cursor_shape {
+        let _ = host.set_cursor_shape(cur_shape)
+        app.last_cursor_shape = cur_shape
+    }
+
+    let bytes = screen.present(rev)
+    if bytes > 0 {
+        // Wrap frame output in DEC Mode 2026 synchronized update to prevent flicker/tearing.
+        let _ = host.write(std.bytes.of_str("\x1b[?2026h"))
+        let _ = host.show(mut screen, bytes)
+        let _ = host.write(std.bytes.of_str("\x1b[?2026l"))
+    }
+    app.needs_render = false
+}
+
+priv fn vt_cursor_to_term(shape: vt.CursorShape, blink: bool) -> terminal.CursorShape {
+    match shape {
+        .Block => if blink { .BlockBlink } else { .Block }
+        .Underline => if blink { .UnderlineBlink } else { .Underline }
+        .Bar => if blink { .BarBlink } else { .Bar }
+    }
+}
+
+pub fn App.shutdown(move app: App, mut poller: std.sys.Poller) needs { std.sys.Poll, pty.PtySys, std.os.Libc } {
+    let panes = move app.panes
+    let dying = move app.dying_panes
+    std.Vec.drain_with(move panes) { move p =>
+        if p.raw_fd >= 0 {
+            let _ = try std.sys.Poll.deregister(mut poller, p.raw_fd)
+        }
+        p.close()
+    }
+    std.Vec.drain_with(move dying) { move p =>
+        p.close()
+    }
+}

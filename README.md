@@ -297,10 +297,24 @@ bspmux/
 │   ├── pane.blood         # Linear PTY + VT500 emulator, key/mouse/OSC 52/Mode 2048 routing
 │   ├── proc.blood         # Linux /proc/<pid> foreground tpgid, cwd, comm & cmdline reader
 │   ├── session.blood      # Atomic JSON session/workspace persistence & auto-restore
-│   ├── config.blood       # Embedded Lua VM (pkg/lua) for init.lua, plugins/*.lua, themes & hooks
+│   ├── config/
+│   │   ├── types.blood    # Config, Theme, BarConfig, UiConfig & key/color parsers
+│   │   ├── prelude.blood  # Embedded Lua API prelude (`bspmux.*`)
+│   │   ├── decode.blood   # Lua table decoders & config/plugin loader
+│   │   └── runtime.blood  # Live Lua VM runtime (callbacks, events, layouts, modules)
 │   ├── palette.blood      # Fuzzy Command Palette, Session Switcher & inline prompts
-│   ├── render.blood       # Diff-encoded TUI compositor, green active junctions & status bar
-│   ├── app.blood          # Multi-session state machine & non-blocking pane teardown
+│   ├── render/
+│   │   ├── pane.blood     # VT cell blitting, selection highlight, dimming & dividers
+│   │   ├── bar.blood      # Modular 3-slot status bar, clickable pills & widgets
+│   │   └── modals.blood   # Centered Command Palette, prompts & floating popups
+│   ├── app/
+│   │   ├── state.blood    # Core App/Session/Workspace state & pane lifecycle
+│   │   ├── layouts.blood  # Layout switching, splitting, focus, zoom & popups
+│   │   ├── plugins.blood  # Hot-reload, status refresh, Lua actions & event hooks
+│   │   ├── sessions.blood # Persistence, restore, switching, rename/delete & reap
+│   │   ├── palette.blood  # Palette item builder, actions & inline prompts
+│   │   ├── input.blood    # Keyboard, overlay & mouse event routing
+│   │   └── render.blood   # Top-level compositor pass & graceful shutdown
 │   └── *_tests.blood      # Unit tests for BSP, /proc, MemFs persistence, Lua & renderer
 ├── examples/
 │   └── plugins/

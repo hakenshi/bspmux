@@ -1,0 +1,432 @@
+namespace bspmux
+
+@derive(Eq, Show)
+pub enum BarHitKind {
+    SessionSwitcher
+    Workspace { number: u64 }
+    CycleLayout
+    LuaModule { name: str }
+}
+
+pub struct BarHitRegion {
+    pub row: u64
+    pub x_start: u64
+    pub x_end: u64
+    pub kind: BarHitKind
+}
+
+pub struct StatusBarWs {
+    pub number: u64
+    pub label: str
+    pub active: bool
+}
+
+pub struct StatusBarInfo {
+    pub session_name: str
+    pub workspaces: Vec<StatusBarWs>
+    pub workspace_root_short: str
+    pub focused_cwd_short: str = ""
+    pub pane_count: u64 = 1
+    pub layout_badge: str = ""
+    pub zoomed: bool
+    pub scroll_offset: u64
+    pub toast: str
+    pub plugin_segments: Vec<StatusSegment>
+    pub custom_modules: Map<str, Vec<StyledSpan>> = Map.new<str, Vec<StyledSpan>>()
+    pub clock_text: str
+    pub hostname: str
+    pub show_clock: bool = true
+    pub show_host: bool = true
+}
+
+priv struct BarToken {
+    text: str
+    style: terminal.Style
+    hit: Option<BarHitKind>
+}
+
+priv fn text_cols(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() {
+        n += 1
+    }
+    n
+}
+
+priv fn span_style(sp: StyledSpan, default_fg: terminal.Color, default_bg: terminal.Color) -> terminal.Style {
+    let fg = sp.fg ?? default_fg
+    let bg = sp.bg ?? default_bg
+    if sp.bold {
+        terminal.style_full(fg, bg, terminal.ATTR_BOLD)
+    } else {
+        terminal.style_fg_bg(fg, bg)
+    }
+}
+
+priv fn resolve_bar_module(
+    mod_name: str,
+    info: StatusBarInfo,
+    theme: Theme,
+) -> Vec<BarToken> {
+    let bg = theme.bar_bg
+    let base_st = terminal.style_fg_bg(theme.bar_fg, bg)
+    let dim_st = terminal.style_fg_bg(theme.bar_dim, bg)
+    let sep_st = terminal.style_fg_bg(theme.border_dim, bg)
+    let act_num_st = terminal.style_full(theme.border_active, bg, terminal.ATTR_BOLD)
+    let act_lbl_st = terminal.style_full(theme.bar_active_fg, bg, terminal.ATTR_BOLD)
+    let sess_st = terminal.style_full(theme.session_fg, theme.session_bg, terminal.ATTR_BOLD)
+    let root_st = terminal.style_fg_bg(theme.root_fg, bg)
+    let warn_st = terminal.style_full(theme.warn_fg, bg, terminal.ATTR_BOLD)
+    let zoom_st = terminal.style_full(theme.border_active, bg, terminal.ATTR_BOLD)
+
+    let out: Vec<BarToken> = []
+
+    // Custom Lua module takes precedence so users can even override built-in modules!
+    if info.custom_modules.get_view(mod_name) is .Some(spans) {
+        for sp in spans {
+            if sp.text.len() > 0 {
+                out.push(BarToken {
+                    text: sp.text.clone(),
+                    style: span_style(sp, theme.bar_fg, bg),
+                    hit: .Some(.LuaModule { name: mod_name.clone() }),
+                })
+            }
+        }
+        return out
+    }
+
+    if mod_name == "session" {
+        out.push(BarToken {
+            text: " ${info.session_name} ",
+            style: sess_st,
+            hit: .Some(.SessionSwitcher),
+        })
+        return out
+    }
+
+    if mod_name == "workspaces" {
+        for i in 0..info.workspaces.len() {
+            if i > 0 {
+                out.push(BarToken { text: "  ", style: base_st, hit: .None })
+            }
+            let num = info.workspaces[i].number
+            let num_s = "${num}"
+            let lbl_s = info.workspaces[i].label
+            let hit: Option<BarHitKind> = .Some(.Workspace { number: num })
+            if info.workspaces[i].active {
+                out.push(BarToken { text: num_s, style: act_num_st, hit: .Some(.Workspace { number: num }) })
+                out.push(BarToken { text: ":", style: sep_st, hit: .Some(.Workspace { number: num }) })
+                out.push(BarToken { text: lbl_s.clone(), style: act_lbl_st, hit })
+            } else {
+                out.push(BarToken { text: "${num_s}:${lbl_s}", style: dim_st, hit })
+            }
+        }
+        return out
+    }
+
+    if mod_name == "layout" {
+        if info.layout_badge.len() > 0 {
+            out.push(BarToken {
+                text: info.layout_badge.clone(),
+                style: zoom_st,
+                hit: .Some(.CycleLayout),
+            })
+        }
+        return out
+    }
+
+    if mod_name == "root" {
+        if info.workspace_root_short.len() > 0 {
+            out.push(BarToken {
+                text: info.workspace_root_short.clone(),
+                style: root_st,
+                hit: .None,
+            })
+        }
+        return out
+    }
+
+    if mod_name == "cwd" {
+        if info.focused_cwd_short.len() > 0 {
+            out.push(BarToken {
+                text: info.focused_cwd_short.clone(),
+                style: root_st,
+                hit: .None,
+            })
+        }
+        return out
+    }
+
+    if mod_name == "panes" {
+        let lbl = if info.pane_count == 1 { "1 pane" } else { "${info.pane_count} panes" }
+        out.push(BarToken { text: lbl, style: dim_st, hit: .None })
+        return out
+    }
+
+    if mod_name == "zoom" {
+        if info.zoomed {
+            out.push(BarToken { text: "ZOOM", style: zoom_st, hit: .None })
+        }
+        return out
+    }
+
+    if mod_name == "scroll" {
+        if info.scroll_offset > 0 {
+            out.push(BarToken { text: "-${info.scroll_offset}L", style: warn_st, hit: .None })
+        }
+        return out
+    }
+
+    if mod_name == "plugins" {
+        for i in 0..info.plugin_segments.len() {
+            if i > 0 {
+                out.push(BarToken { text: "  ·  ", style: sep_st, hit: .None })
+            }
+            let fg = info.plugin_segments[i].color ?? theme.bar_fg
+            out.push(BarToken {
+                text: info.plugin_segments[i].text.clone(),
+                style: terminal.style_fg_bg(fg, bg),
+                hit: .None,
+            })
+        }
+        return out
+    }
+
+    if mod_name == "toast" {
+        if info.toast.len() > 0 {
+            out.push(BarToken { text: info.toast.clone(), style: warn_st, hit: .None })
+        }
+        return out
+    }
+
+    if mod_name == "clock" {
+        if info.show_clock && info.clock_text.len() > 0 {
+            out.push(BarToken { text: info.clock_text.clone(), style: dim_st, hit: .None })
+        }
+        return out
+    }
+
+    if mod_name == "host" {
+        if info.show_host && info.hostname.len() > 0 {
+            out.push(BarToken { text: info.hostname.clone(), style: dim_st, hit: .None })
+        }
+        return out
+    }
+
+    out
+}
+
+priv fn build_slot_tokens(
+    mod_names: [str],
+    info: StatusBarInfo,
+    theme: Theme,
+    separator: str,
+    is_right_slot: bool,
+) -> Vec<BarToken> {
+    let sep_st = terminal.style_fg_bg(theme.border_dim, theme.bar_bg)
+    let out: Vec<BarToken> = []
+    let prev_mod = ""
+    let has_prev = false
+    let default_sep = separator == "  ·  "
+
+    for mname in mod_names {
+        let toks = resolve_bar_module(mname, info, theme)
+        if toks.len() == 0 { continue }
+        if has_prev {
+            let use_sep = if default_sep && prev_mod == "session" && mname == "workspaces" {
+                "  "
+            } else if default_sep && is_right_slot && prev_mod == "clock" && mname == "host" {
+                "  "
+            } else {
+                separator.clone()
+            }
+            if use_sep.len() > 0 {
+                out.push(BarToken { text: use_sep, style: sep_st, hit: .None })
+            }
+        }
+        for tok in move toks {
+            out.push(move tok)
+        }
+        prev_mod = mname.clone()
+        has_prev = true
+    }
+    out
+}
+
+priv fn tokens_width(toks: [BarToken]) -> u64 {
+    let w: u64 = 0
+    for t in toks {
+        w += text_cols(t.text)
+    }
+    w
+}
+
+priv fn draw_bar_tokens(
+    mut g: terminal.Grid,
+    start_x: u64,
+    limit: u64,
+    y: u64,
+    toks: [BarToken],
+    mut hits: Vec<BarHitRegion>,
+) -> u64 {
+    let x = start_x
+    for t in toks {
+        if x >= limit { break }
+        let x0 = x
+        x = terminal.put_str_clipped(mut g, x, y, limit - x, t.text, t.style)
+        if x > x0 {
+            if t.hit is .Some(kind) {
+                let cloned_kind = match kind {
+                    .SessionSwitcher => BarHitKind.SessionSwitcher
+                    .Workspace { number } => BarHitKind.Workspace { number }
+                    .CycleLayout => BarHitKind.CycleLayout
+                    .LuaModule { name } => BarHitKind.LuaModule { name: name.clone() }
+                }
+                hits.push(BarHitRegion { row: y, x_start: x0, x_end: x, kind: move cloned_kind })
+            }
+        }
+    }
+    x
+}
+
+/// Draws the modular 3-slot status bar (top or bottom) and returns clickable hit regions.
+pub fn draw_status_bar(
+    mut g: terminal.Grid,
+    info: StatusBarInfo,
+    theme: Theme,
+    bar: BarConfig = BarConfig.default(),
+) -> Vec<BarHitRegion> {
+    let hits: Vec<BarHitRegion> = []
+    if g.rows == 0 || g.cols == 0 || bar.position is .None {
+        return hits
+    }
+    let y: u64 = match bar.position {
+        .Top => 0
+        .Bottom => g.rows - 1
+        .None => return hits
+    }
+    let base_st = terminal.style_fg_bg(theme.bar_fg, theme.bar_bg)
+    terminal.fill_rect(mut g, terminal.rect(0, y, g.cols, 1), std.text.Char(' '), base_st)
+
+    let pad = if bar.padding * 2 < g.cols { bar.padding } else { 0 }
+    let left_toks = build_slot_tokens(bar.left, info, theme, bar.separator, false)
+    let center_toks = build_slot_tokens(bar.center, info, theme, bar.separator, false)
+    let right_toks = build_slot_tokens(bar.right, info, theme, bar.separator, true)
+
+    let right_w = tokens_width(right_toks)
+    let right_x = if right_w > 0 && g.cols > right_w + pad {
+        g.cols - pad - right_w
+    } else {
+        g.cols
+    }
+    if right_w > 0 && right_x < g.cols {
+        let _ = draw_bar_tokens(mut g, right_x, g.cols - pad, y, right_toks, mut hits)
+    }
+
+    let center_w = tokens_width(center_toks)
+    let left_limit = if right_x > 2 { right_x - 2 } else { right_x }
+    if center_w > 0 && center_w + 4 < g.cols {
+        let cx = (g.cols - center_w) / 2
+        if cx + center_w <= left_limit {
+            let _ = draw_bar_tokens(mut g, cx, cx + center_w, y, center_toks, mut hits)
+            if cx > pad + 2 {
+                left_limit = cx - 2
+            }
+        }
+    }
+
+    if left_toks.len() > 0 && pad < left_limit {
+        let _ = draw_bar_tokens(mut g, pad, left_limit, y, left_toks, mut hits)
+    }
+    hits
+}
+
+/// Draws custom Lua floating overlay widgets anchored anywhere on screen.
+pub fn draw_overlay_widgets(
+    mut g: terminal.Grid,
+    area: Rect,
+    widgets: [WidgetPlacement],
+    theme: Theme,
+) -> Vec<BarHitRegion> {
+    let hits: Vec<BarHitRegion> = []
+    if area.w == 0 || area.h == 0 || widgets.len() == 0 {
+        return hits
+    }
+    for w in widgets {
+        let total_w: u64 = 0
+        for sp in w.spans {
+            total_w += text_cols(sp.text)
+        }
+        if total_w == 0 { continue }
+
+        let base_x: i64 = if w.anchor == "top_left" || w.anchor == "bottom_left" {
+            area.x.to_i64()
+        } else if w.anchor == "top_center" || w.anchor == "bottom_center" {
+            area.x.to_i64() + ((if area.w > total_w { area.w - total_w } else { 0 }) / 2).to_i64()
+        } else if w.anchor == "abs" {
+            w.x.to_i64()
+        } else {
+            // top_right / bottom_right
+            area.x.to_i64() + (if area.w > total_w { area.w - total_w } else { 0 }).to_i64()
+        }
+
+        let base_y: i64 = if w.anchor == "bottom_left" || w.anchor == "bottom_center" || w.anchor == "bottom_right" {
+            (area.y + area.h - 1).to_i64()
+        } else if w.anchor == "abs" {
+            w.y.to_i64()
+        } else {
+            area.y.to_i64()
+        }
+
+        let fx = base_x + w.offset_x
+        let fy = base_y + w.offset_y
+        if fy < 0 || fy.to_u64() >= g.rows { continue }
+        let rx: u64 = if fx < 0 { 0 } else { fx.to_u64() }
+        let ry: u64 = fy.to_u64()
+        if rx >= g.cols { continue }
+
+        let cur_x = rx
+        for sp in w.spans {
+            if cur_x >= g.cols { break }
+            let st = span_style(sp, theme.modal_fg, theme.modal_bg)
+            cur_x = terminal.put_str_clipped(mut g, cur_x, ry, g.cols - cur_x, sp.text, st)
+        }
+        if cur_x > rx {
+            hits.push(BarHitRegion {
+                row: ry,
+                x_start: rx,
+                x_end: cur_x,
+                kind: .LuaModule { name: "widget:${w.name}" },
+            })
+        }
+    }
+    hits
+}
+/// Formats local date & time as `"Dec 27 17:45"` for the status bar.
+pub fn format_local_clock() -> str needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    let offset = (try std.sys.Clock.zone_offset(ts)).ok() ?? 0i64
+    let tz = time.TimeZone.fixed(offset.to_i32(), "")
+    let dt = tz.date_time_at(ts)
+    let mon = match dt.date.month {
+        1 => "Jan"
+        2 => "Feb"
+        3 => "Mar"
+        4 => "Apr"
+        5 => "May"
+        6 => "Jun"
+        7 => "Jul"
+        8 => "Aug"
+        9 => "Sep"
+        10 => "Oct"
+        11 => "Nov"
+        12 => "Dec"
+    }
+    let day: u64 = dt.date.day.to_u64()
+    let hour: u64 = dt.time.hour.to_u64()
+    let minute: u64 = dt.time.minute.to_u64()
+    let d_str = if day < 10 { "0${day}" } else { "${day}" }
+    let h_str = if hour < 10 { "0${hour}" } else { "${hour}" }
+    let m_str = if minute < 10 { "0${minute}" } else { "${minute}" }
+    "${mon} ${d_str} ${h_str}:${m_str}"
+}

@@ -1,0 +1,654 @@
+namespace bspmux
+
+priv fn digit_from_key(code: u32, us_key: Option<u32>) -> Option<u64> {
+    if us_key is .Some(u) && u >= '1' && u <= '9' {
+        return .Some((u - '0').to_u64())
+    }
+    if code >= '1' && code <= '9' {
+        return .Some((code - '0').to_u64())
+    }
+    .None
+}
+
+priv fn shifted_digit_from_symbol(code: u32) -> Option<u64> {
+    match code {
+        '!' => .Some(1)
+        '@' => .Some(2)
+        '#' => .Some(3)
+        '$' => .Some(4)
+        '%' => .Some(5)
+        '^' => .Some(6)
+        '&' => .Some(7)
+        '*' => .Some(8)
+        '(' => .Some(9)
+        _ => .None
+    }
+}
+
+priv fn nav_dir_from_hjkl(cp: u32) -> Option<NavDir> {
+    match ascii_lower_cp(cp) {
+        'h' => .Some(.Left)
+        'j' => .Some(.Down)
+        'k' => .Some(.Up)
+        'l' => .Some(.Right)
+        _ => .None
+    }
+}
+
+pub fn App.handle_overlay_key(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    code: u32,
+    mods: u8,
+    kind: u8,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    if kind == terminal.KEY_RELEASE {
+        return
+    }
+    let has_ctrl = (mods & terminal.MOD_CTRL) != 0
+    let has_alt = (mods & terminal.MOD_ALT) != 0
+
+    match app.overlay {
+        .None => ()
+        .Prompt { kind: pkind, title, hint, value } => {
+            if code == terminal.KEY_ESCAPE || (has_ctrl && ascii_lower_cp(code) == 'c') {
+                app.overlay = Overlay.None
+                app.needs_render = true
+                return
+            }
+            if code == terminal.KEY_ENTER {
+                let final_val = value.trim()
+                app.overlay = Overlay.None
+                match pkind {
+                    .RenameWorkspace => {
+                        if app.active_ws_idx() is .Some(wi) {
+                            app.sessions[app.active_session_idx].workspaces[wi].name = final_val
+                            app.save_now()
+                            app.needs_render = true
+                        }
+                    }
+                    .RenameSession => {
+                        app.rename_active_session(final_val, now_ns)
+                    }
+                    .NewSessionName => {
+                        if final_val.len() == 0 {
+                            app.create_new_numbered_session(mut poller, now_ns)
+                        } else {
+                            app.switch_session(mut poller, final_val, now_ns)
+                        }
+                    }
+                    .SetWorkspaceRoot => {
+                        if app.active_ws_idx() is .Some(wi) {
+                            if final_val.len() == 0 {
+                                app.sessions[app.active_session_idx].workspaces[wi].root = ""
+                                app.save_now()
+                                app.set_toast("workspace root cleared", now_ns)
+                            } else {
+                                let expanded = expand_tilde(final_val, app.home)
+                                if std.sys.Fs.exists(expanded) ?? false {
+                                    app.sessions[app.active_session_idx].workspaces[wi].root = expanded.clone()
+                                    app.save_now()
+                                    app.set_toast("root: ${shorten_home(expanded, app.home)}", now_ns)
+                                } else {
+                                    app.set_toast("path does not exist: ${final_val}", now_ns)
+                                }
+                            }
+                        }
+                    }
+                }
+                return
+            }
+            let next_val = value.clone()
+            if code == terminal.KEY_BACKSPACE {
+                next_val = pop_last_char(next_val)
+            } else if has_ctrl && ascii_lower_cp(code) == 'u' {
+                next_val = ""
+            } else if !has_ctrl && !has_alt && code >= 32 && code < 0xE000 {
+                push_input_char(mut next_val, code)
+            }
+            app.overlay = Overlay.Prompt { kind: pkind, title: title.clone(), hint: hint.clone(), value: move next_val }
+            app.needs_render = true
+        }
+        .Palette { query, selected, sessions_only } => {
+            if code == terminal.KEY_ESCAPE || (has_ctrl && ascii_lower_cp(code) == 'c') || (has_alt && code == ' ') {
+                app.overlay = Overlay.None
+                app.needs_render = true
+                return
+            }
+            let items = app.build_palette_items(sessions_only)
+            let filtered = filter_palette_items(items, query)
+
+            // Session Switcher extra direct shortcuts (^n new, ^r rename, ^d delete).
+            if sessions_only && has_ctrl {
+                let lc = ascii_lower_cp(code)
+                if lc == 'n' {
+                    app.overlay = Overlay.None
+                    app.create_new_numbered_session(mut poller, now_ns)
+                    return
+                }
+                if lc == 'r' {
+                    let cur = app.sessions[app.active_session_idx].name.clone()
+                    app.overlay = Overlay.Prompt {
+                        kind: .RenameSession,
+                        title: "Rename Session",
+                        hint: "Current: ${cur}",
+                        value: cur,
+                    }
+                    app.needs_render = true
+                    return
+                }
+                if lc == 'd' && filtered.len() > 0 {
+                    let sel = if selected < filtered.len() { selected } else { filtered.len() - 1 }
+                    let idx = filtered[sel]
+                    match items[idx].action {
+                        .SwitchSession { name } => {
+                            let del_name = name.clone()
+                            app.delete_session(mut poller, del_name, now_ns)
+                            return
+                        }
+                        _ => ()
+                    }
+                }
+            }
+
+            if code == terminal.KEY_ENTER {
+                app.overlay = Overlay.None
+                app.needs_render = true
+                if filtered.len() > 0 {
+                    let sel = if selected < filtered.len() { selected } else { filtered.len() - 1 }
+                    let chosen_idx = filtered[sel]
+                    let chosen = items.swap_remove(chosen_idx) catch { std.NotFound {} => return }
+                    app.execute_palette_action(mut poller, move chosen.action, now_ns)
+                }
+                return
+            }
+
+            let next_q = query.clone()
+            let next_sel = selected
+            if code == terminal.KEY_UP || (has_ctrl && ascii_lower_cp(code) == 'p') || (code == terminal.KEY_TAB && (mods & terminal.MOD_SHIFT) != 0) {
+                if filtered.len() > 0 {
+                    next_sel = if selected > 0 { selected - 1 } else { filtered.len() - 1 }
+                }
+            } else if code == terminal.KEY_DOWN || (has_ctrl && ascii_lower_cp(code) == 'n') || code == terminal.KEY_TAB {
+                if filtered.len() > 0 {
+                    next_sel = if selected + 1 < filtered.len() { selected + 1 } else { 0 }
+                }
+            } else if code == terminal.KEY_BACKSPACE {
+                next_q = pop_last_char(next_q)
+                next_sel = 0
+            } else if has_ctrl && ascii_lower_cp(code) == 'u' {
+                next_q = ""
+                next_sel = 0
+            } else if !has_ctrl && !has_alt && code >= 32 && code < 0xE000 {
+                push_input_char(mut next_q, code)
+                next_sel = 0
+            }
+            app.overlay = Overlay.Palette { query: move next_q, selected: next_sel, sessions_only }
+            app.needs_render = true
+        }
+    }
+}
+
+pub fn App.handle_key_event(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    code: u32,
+    mods: u8,
+    kind: u8,
+    key: u32,
+    us_key: Option<u32>,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    if !(app.overlay is .None) {
+        app.handle_overlay_key(mut poller, code, mods, kind, now_ns)
+        return
+    }
+
+    let is_press = kind != terminal.KEY_RELEASE
+    let has_alt = (mods & terminal.MOD_ALT) != 0
+    let has_ctrl = (mods & terminal.MOD_CTRL) != 0
+    let has_shift = (mods & terminal.MOD_SHIFT) != 0 || (code >= 'A' && code <= 'Z')
+    let lc = ascii_lower_cp(code)
+
+    if is_press && has_alt && !has_ctrl {
+        // Alt+Space -> Fuzzy Command Palette
+        if code == ' ' && !has_shift {
+            app.overlay = Overlay.Palette { query: "", selected: 0, sessions_only: false }
+            app.needs_render = true
+            return
+        }
+        // Alt+q -> Close focused pane (or popup)
+        if lc == 'q' && !has_shift {
+            app.close_focused_pane(mut poller, now_ns)
+            return
+        }
+        // Alt+m -> Save all sessions & quit bspmux cleanly
+        if lc == 'm' && !has_shift {
+            app.save_now()
+            app.running = false
+            return
+        }
+    }
+
+    // If a popup pane is open, check if its toggle bind was pressed, else forward straight to popup!
+    if app.popup_pane_id is .Some(ppid) {
+        if is_press {
+            for bi in 0..app.config.binds.len() {
+                if key_combo_matches(app.config.binds[bi].combo, code, mods, us_key) {
+                    app.run_user_bind(mut poller, bi, now_ns)
+                    return
+                }
+            }
+        }
+        if app.find_pane_idx(ppid) is .Some(pi) {
+            app.panes[pi].send_key(code, mods, kind, key)
+        }
+        return
+    }
+
+    if is_press {
+        // Built-in Zero-Leader Alt shortcuts
+        if has_alt {
+            // Alt+Enter -> Auto-split
+            if code == terminal.KEY_ENTER && !has_ctrl && !has_shift {
+                app.do_auto_split(mut poller, "", [], "", false, now_ns)
+                return
+            }
+            // Alt+s -> Session Switcher
+            if lc == 's' && !has_ctrl && !has_shift {
+                app.overlay = Overlay.Palette { query: "", selected: 0, sessions_only: true }
+                app.needs_render = true
+                return
+            }
+            // Alt+r -> Rename workspace
+            if lc == 'r' && !has_ctrl && !has_shift {
+                app.open_rename_workspace_prompt()
+                return
+            }
+            // Alt+d -> Set workspace root
+            if lc == 'd' && !has_ctrl && !has_shift {
+                app.open_set_root_prompt()
+                return
+            }
+            // Alt+f -> Zoom/unzoom active pane
+            if lc == 'f' && !has_ctrl && !has_shift {
+                app.toggle_zoom()
+                return
+            }
+            // Alt+w -> Cycle auto-tiling layout (bsp -> master -> monocle -> fibonacci -> Lua plugins)
+            if lc == 'w' && !has_ctrl && !has_shift {
+                app.cycle_active_layout(mut poller, now_ns)
+                return
+            }
+            // Alt+PgUp / Alt+PgDn -> Scrollback
+            if code == terminal.KEY_PAGE_UP && !has_ctrl {
+                if app.focused_pane_id() is .Some(pid) {
+                    if app.find_pane_idx(pid) is .Some(pi) {
+                        app.panes[pi].term.scroll(.PageUp)
+                        app.needs_render = true
+                    }
+                }
+                return
+            }
+            if code == terminal.KEY_PAGE_DOWN && !has_ctrl {
+                if app.focused_pane_id() is .Some(pid) {
+                    if app.find_pane_idx(pid) is .Some(pi) {
+                        app.panes[pi].term.scroll(.PageDown)
+                        app.needs_render = true
+                    }
+                }
+                return
+            }
+            // Alt+h/j/k/l (focus), Alt+Shift+h/j/k/l (swap), Alt+Ctrl+h/j/k/l (resize)
+            if nav_dir_from_hjkl(code) is .Some(dir) {
+                let .Some(wi) = app.active_ws_idx() else { return }
+                let s_idx = app.active_session_idx
+                let area = app.pane_area()
+                let fp = app.sessions[s_idx].workspaces[wi].focused_pane
+                let lay_name = app.sessions[s_idx].workspaces[wi].layout.clone()
+                let is_bsp = lay_name == "bsp" && !app.config.custom_layouts.contains("bsp")
+                if has_ctrl {
+                    let step = app.config.options.split_step
+                    if is_bsp {
+                        if app.sessions[s_idx].workspaces[wi].tree.resize_pane(fp, dir, step) {
+                            app.sync_active_layout_sizes()
+                            app.schedule_debounced_save(now_ns)
+                            app.needs_render = true
+                        }
+                    } else {
+                        let cur_r = app.sessions[s_idx].workspaces[wi].master_ratio
+                        let next_r = match dir {
+                            .Right | .Down => if cur_r + step <= RATIO_MAX { cur_r + step } else { RATIO_MAX }
+                            .Left | .Up => if cur_r > RATIO_MIN + step { cur_r - step } else { RATIO_MIN }
+                        }
+                        if next_r != cur_r {
+                            app.sessions[s_idx].workspaces[wi].master_ratio = next_r
+                            app.sync_active_layout_sizes()
+                            app.schedule_debounced_save(now_ns)
+                            app.needs_render = true
+                        }
+                    }
+                    return
+                }
+                let lay = app.compute_workspace_layout(s_idx, wi, area)
+                let pids = app.sessions[s_idx].workspaces[wi].tree.pane_ids()
+                let target_nb: Option<u64> = if lay.leaves.len() <= 1 && pids.len() > 1 {
+                    // Single-pane layout (e.g. monocle): cycle prev/next pane in workspace!
+                    let cur_pos: u64 = 0
+                    for i in 0..pids.len() {
+                        if pids[i] == fp { cur_pos = i; break }
+                    }
+                    let next_pos = match dir {
+                        .Left | .Up => if cur_pos > 0 { cur_pos - 1 } else { pids.len() - 1 }
+                        .Right | .Down => (cur_pos + 1) % pids.len()
+                    }
+                    .Some(pids[next_pos])
+                } else {
+                    lay.neighbor_of(fp, dir)
+                }
+                if has_shift {
+                    if target_nb is .Some(nb) {
+                        if app.sessions[s_idx].workspaces[wi].tree.swap(fp, nb) {
+                            app.sync_active_layout_sizes()
+                            app.save_now()
+                            app.needs_render = true
+                        }
+                    }
+                    return
+                }
+                if !app.sessions[s_idx].workspaces[wi].zoomed {
+                    if target_nb is .Some(nb) {
+                        app.focus_pane(nb)
+                        if lay.leaves.len() <= 1 {
+                            app.sync_active_layout_sizes()
+                        }
+                    }
+                }
+                return
+            }
+            // Alt+Shift+1..9 -> Move pane to workspace
+            if !has_ctrl {
+                if shifted_digit_from_symbol(code) is .Some(dest_num) {
+                    app.move_pane_to_workspace(dest_num, now_ns)
+                    return
+                }
+                if digit_from_key(code, us_key) is .Some(num) {
+                    if has_shift {
+                        app.move_pane_to_workspace(num, now_ns)
+                    } else {
+                        app.switch_workspace(mut poller, num, now_ns)
+                    }
+                    return
+                }
+            }
+        }
+
+        // Custom Lua binds (`~/.config/bspmux/init.lua`)
+        for bi in 0..app.config.binds.len() {
+            if key_combo_matches(app.config.binds[bi].combo, code, mods, us_key) {
+                app.run_user_bind(mut poller, bi, now_ns)
+                return
+            }
+        }
+    }
+
+    // Forward key transparently to focused pane.
+    if app.focused_pane_id() is .Some(pid) {
+        if app.find_pane_idx(pid) is .Some(pi) {
+            app.panes[pi].send_key(code, mods, kind, key)
+        }
+    }
+}
+
+pub fn App.handle_mouse_event(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    kind: u8,
+    button: u8,
+    col_u32: u32,
+    row_u32: u32,
+    mods: u8,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    let col = col_u32.to_u64()
+    let row = row_u32.to_u64()
+
+    // Dismiss overlay on click outside (or ignore while prompt is open).
+    if !(app.overlay is .None) {
+        return
+    }
+
+    // Active border drag
+    if app.dragging_divider is .Some(split_node) {
+        if kind == terminal.MOUSE_RELEASE {
+            app.dragging_divider = .None
+            app.save_now()
+            return
+        }
+        if kind == terminal.MOUSE_DRAG || kind == terminal.MOUSE_MOVE {
+            if app.active_ws_idx() is .Some(wi) {
+                let s_idx = app.active_session_idx
+                let area = app.pane_area()
+                if split_node == MASTER_DIVIDER_NODE {
+                    if area.w >= 3 {
+                        let avail = area.w - 1
+                        let rel = if col <= area.x { 1 } else if col >= area.x + avail { avail - 1 } else { col - area.x }
+                        let next_r = clamp_ratio((rel * 1000) / avail)
+                        if next_r != app.sessions[s_idx].workspaces[wi].master_ratio {
+                            app.sessions[s_idx].workspaces[wi].master_ratio = next_r
+                            app.sync_active_layout_sizes()
+                            app.schedule_debounced_save(now_ns)
+                            app.needs_render = true
+                        }
+                    }
+                } else if app.sessions[s_idx].workspaces[wi].tree.resize_divider_to_pos(split_node, area, col, row) {
+                    app.sync_active_layout_sizes()
+                    app.schedule_debounced_save(now_ns)
+                    app.needs_render = true
+                }
+            }
+            return
+        }
+    }
+
+    let area = app.pane_area()
+
+    // Click on any rendered bar module or floating Lua widget hit region!
+    if kind == terminal.MOUSE_PRESS && button == 0 {
+        for hr in app.bar_hits {
+            if row == hr.row && col >= hr.x_start && col < hr.x_end {
+                let hit_kind = match hr.kind {
+                    .SessionSwitcher => BarHitKind.SessionSwitcher
+                    .Workspace { number } => BarHitKind.Workspace { number }
+                    .CycleLayout => BarHitKind.CycleLayout
+                    .LuaModule { name } => BarHitKind.LuaModule { name: name.clone() }
+                }
+                match move hit_kind {
+                    .SessionSwitcher => {
+                        app.overlay = Overlay.Palette { query: "", selected: 0, sessions_only: true }
+                        app.needs_render = true
+                    }
+                    .Workspace { number } => app.switch_workspace(mut poller, number, now_ns)
+                    .CycleLayout => app.cycle_active_layout(mut poller, now_ns)
+                    .LuaModule { name } => {
+                        let ctx = app.lua_context()
+                        let res = app.lua_rt.click_module(name, ctx)
+                        if res.1 is .Some(err) {
+                            app.set_toast(err, now_ns)
+                        }
+                        if res.0.len() > 0 {
+                            app.apply_lua_actions(mut poller, move res.0, now_ns)
+                        }
+                    }
+                }
+                return
+            }
+        }
+    }
+
+    // Ignore clicks on empty space of the status bar row itself
+    let is_bar_row = match app.config.bar.position {
+        .Top => row == 0
+        .Bottom => app.rows > 0 && row == app.rows - 1
+        .None => false
+    }
+    if is_bar_row {
+        return
+    }
+
+    // Active mouse text selection (drag + OSC 52 copy)
+    if app.selecting_pane is .Some(spid) {
+        if kind == terminal.MOUSE_DRAG || kind == terminal.MOUSE_MOVE {
+            if app.find_pane_idx(spid) is .Some(pi) {
+                let target_rect: Option<Rect> = if app.popup_pane_id == .Some(spid) {
+                    .Some(popup_rects(area, app.config.options.popup_width, app.config.options.popup_height).1)
+                } else if app.active_ws_idx() is .Some(wi) {
+                    if app.sessions[app.active_session_idx].workspaces[wi].zoomed {
+                        .Some(area)
+                    } else {
+                        let lay = app.compute_workspace_layout(app.active_session_idx, wi, area)
+                        lay.rect_of(spid)
+                    }
+                } else {
+                    .None
+                }
+                if target_rect is .Some(r) && r.w > 0 && r.h > 0 {
+                    let cx = if col < r.x { 0 } else if col >= r.x + r.w { r.w - 1 } else { col - r.x }
+                    let cy = if row < r.y { 0 } else if row >= r.y + r.h { r.h - 1 } else { row - r.y }
+                    let abs_r = pane_abs_row(app.panes[pi].term, cy)
+                    app.panes[pi].term.set_selection(vt.Selection {
+                        anchor: app.sel_anchor,
+                        focus: vt.AbsPoint { abs_row: abs_r, col: cx },
+                        kind: .Char,
+                    })
+                    app.sel_moved = true
+                    app.needs_render = true
+                }
+            }
+            return
+        }
+        if kind == terminal.MOUSE_RELEASE {
+            if app.find_pane_idx(spid) is .Some(pi) {
+                if app.sel_moved {
+                    let text = app.panes[pi].term.selected_text()
+                    if text.len() > 0 {
+                        let raw_bytes = std.bytes.of_str(text)
+                        let enc_len = std.enc.base64_encoded_len(raw_bytes.len(), .Standard)
+                        let b64 = Vec.filled<u8>(enc_len, 0u8)
+                        let written = std.enc.base64_encode_into(raw_bytes, .Standard, mut b64.items.slice_mut(0, enc_len))
+                        let osc = std.bytes.Bytes.with_capacity(written + 10)
+                        osc.push_str("\x1b]52;c;")
+                        osc.push_bytes(b64[0..written])
+                        osc.push_byte(0x07u8)
+                        app.osc52_pending.push(move osc)
+                        app.set_toast("copied ${text.len()} chars", now_ns)
+                    }
+                } else {
+                    app.panes[pi].term.clear_selection()
+                    app.needs_render = true
+                }
+            }
+            app.selecting_pane = .None
+            app.sel_moved = false
+            return
+        }
+    }
+
+    // Popup pane mouse routing
+    if app.popup_pane_id is .Some(ppid) {
+        let inner = popup_rects(area, app.config.options.popup_width, app.config.options.popup_height).1
+        if inner.contains(col, row) {
+            if app.find_pane_idx(ppid) is .Some(pi) {
+                let rel_c = col - inner.x
+                let rel_r = row - inner.y
+                let sent = app.panes[pi].send_mouse(kind, button, mods, rel_c, rel_r)
+                if !sent {
+                    if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+                        let delta = if kind == terminal.MOUSE_SCROLL_UP { 3i64 } else { -3i64 }
+                        app.panes[pi].term.scroll(.Delta(delta))
+                        app.needs_render = true
+                    } else if kind == terminal.MOUSE_PRESS && button == 0 {
+                        let abs_r = pane_abs_row(app.panes[pi].term, rel_r)
+                        app.selecting_pane = .Some(ppid)
+                        app.sel_anchor = vt.AbsPoint { abs_row: abs_r, col: rel_c }
+                        app.sel_moved = false
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    let .Some(wi) = app.active_ws_idx() else { return }
+    let s_idx = app.active_session_idx
+
+    if app.sessions[s_idx].workspaces[wi].zoomed {
+        let fp = app.sessions[s_idx].workspaces[wi].focused_pane
+        if app.find_pane_idx(fp) is .Some(pi) && area.contains(col, row) {
+            let rel_c = col - area.x
+            let rel_r = row - area.y
+            let sent = app.panes[pi].send_mouse(kind, button, mods, rel_c, rel_r)
+            if !sent {
+                if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+                    let delta = if kind == terminal.MOUSE_SCROLL_UP { 3i64 } else { -3i64 }
+                    app.panes[pi].term.scroll(.Delta(delta))
+                    app.needs_render = true
+                } else if kind == terminal.MOUSE_PRESS && button == 0 {
+                    let abs_r = pane_abs_row(app.panes[pi].term, rel_r)
+                    app.selecting_pane = .Some(fp)
+                    app.sel_anchor = vt.AbsPoint { abs_row: abs_r, col: rel_c }
+                    app.sel_moved = false
+                }
+            }
+        }
+        return
+    }
+
+    let lay = app.compute_workspace_layout(s_idx, wi, area)
+
+    // Border hit -> begin drag resize on left press.
+    if kind == terminal.MOUSE_PRESS && button == 0 {
+        if lay.hit_divider(col, row) is .Some(div_node) {
+            if div_node == MASTER_DIVIDER_NODE || div_node < MASTER_DIVIDER_NODE {
+                app.dragging_divider = .Some(div_node)
+                return
+            }
+        }
+    }
+
+    // Pane hit -> focus on press, forward mouse or start native text selection / scrollback.
+    for lr in lay.leaves {
+        if lr.rect.contains(col, row) {
+            if kind == terminal.MOUSE_PRESS && button == 0 {
+                app.focus_pane(lr.pane_id)
+                // Clear any existing selections on other panes
+                let pn = app.panes.len_linear()
+                for pi2 in 0..pn {
+                    if app.panes[pi2].id != lr.pane_id && app.panes[pi2].term.selection() is .Some(_) {
+                        app.panes[pi2].term.clear_selection()
+                        app.needs_render = true
+                    }
+                }
+            }
+            if app.find_pane_idx(lr.pane_id) is .Some(pi) {
+                let rel_c = col - lr.rect.x
+                let rel_r = row - lr.rect.y
+                let sent = app.panes[pi].send_mouse(kind, button, mods, rel_c, rel_r)
+                if !sent {
+                    if kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN {
+                        let delta = if kind == terminal.MOUSE_SCROLL_UP { 3i64 } else { -3i64 }
+                        app.panes[pi].term.scroll(.Delta(delta))
+                        app.needs_render = true
+                    } else if kind == terminal.MOUSE_PRESS && button == 0 {
+                        let abs_r = pane_abs_row(app.panes[pi].term, rel_r)
+                        app.selecting_pane = .Some(lr.pane_id)
+                        app.sel_anchor = vt.AbsPoint { abs_row: abs_r, col: rel_c }
+                        app.sel_moved = false
+                    }
+                }
+            }
+            return
+        }
+    }
+}

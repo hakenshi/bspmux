@@ -1,0 +1,415 @@
+namespace bspmux
+
+@derive(Copy, Eq, Show)
+pub enum SpawnMode {
+    Split
+    Popup
+}
+
+@derive(Copy, Eq, Show)
+pub struct KeyCombo {
+    pub code: u32
+    pub mods: u8
+}
+
+@derive(Copy, Eq)
+pub struct Theme {
+    pub border_dim: terminal.Color
+    pub border_active: terminal.Color
+    pub bar_bg: terminal.Color
+    pub bar_fg: terminal.Color
+    pub bar_dim: terminal.Color
+    pub bar_active_fg: terminal.Color
+    pub session_bg: terminal.Color
+    pub session_fg: terminal.Color
+    pub root_fg: terminal.Color
+    pub warn_fg: terminal.Color
+    pub modal_bg: terminal.Color
+    pub modal_foot_bg: terminal.Color
+    pub modal_input_bg: terminal.Color
+    pub modal_sel_bg: terminal.Color
+    pub modal_fg: terminal.Color
+    pub modal_muted: terminal.Color
+    pub modal_faint: terminal.Color
+}
+
+pub fn Theme.default() -> Theme {
+    Theme {
+        border_dim: terminal.rgb(66, 71, 84),
+        border_active: terminal.rgb(80, 220, 120),
+        bar_bg: terminal.Color.Default,
+        bar_fg: terminal.rgb(166, 174, 192),
+        bar_dim: terminal.rgb(104, 112, 130),
+        bar_active_fg: terminal.rgb(236, 240, 248),
+        session_bg: terminal.rgb(34, 62, 46),
+        session_fg: terminal.rgb(112, 238, 148),
+        root_fg: terminal.rgb(116, 194, 214),
+        warn_fg: terminal.rgb(236, 186, 88),
+        modal_bg: terminal.rgb(24, 26, 33),
+        modal_foot_bg: terminal.rgb(18, 20, 26),
+        modal_input_bg: terminal.rgb(32, 35, 45),
+        modal_sel_bg: terminal.rgb(42, 62, 52),
+        modal_fg: terminal.rgb(232, 236, 244),
+        modal_muted: terminal.rgb(118, 126, 146),
+        modal_faint: terminal.rgb(82, 89, 106),
+    }
+}
+
+@derive(Eq, Show)
+pub struct AppOptions {
+    pub split_step: u64 = 50
+    pub save_debounce_ms: u64 = 150
+    pub status_bar: bool = true
+    pub status_clock: bool = true
+    pub status_host: bool = true
+    pub auto_revive: bool = true
+    pub popup_width: u64 = 82
+    pub popup_height: u64 = 80
+    pub default_layout: str = "bsp"
+    pub master_ratio: u64 = 550
+    pub scrollback: u64 = 2000
+}
+
+pub struct UserBind {
+    pub combo_str: str
+    pub combo: KeyCombo
+    pub cmd_str: str
+    pub argv: Vec<str>
+    pub callback_id: u64
+    pub mode: SpawnMode
+    pub stay: bool
+    pub cwd: str
+    pub label: str
+}
+
+pub struct PluginCommand {
+    pub id: u64
+    pub category: str
+    pub title: str
+    pub detail: str
+    pub shortcut: str
+    pub cmd_str: str
+    pub argv: Vec<str>
+    pub mode: SpawnMode
+    pub stay: bool
+    pub cwd: str
+    pub has_callback: bool
+}
+
+pub struct StatusSegment {
+    pub text: str
+    pub color: Option<terminal.Color>
+}
+
+pub enum LuaAction {
+    Toast { message: str }
+    Split { cmd: str, argv: Vec<str>, cwd: str, stay: bool }
+    Popup { label: str, cmd: str, argv: Vec<str>, cwd: str, stay: bool }
+    ClosePane
+    ToggleZoom
+    SwitchWorkspace { number: u64 }
+    SwitchSession { name: str }
+    NewSession
+    SetRoot { path: str }
+    ClearRoot
+    RenameWorkspace { name: str }
+    RenameSession { name: str }
+    SendKeys { text: str }
+    SetLayout { name: str }
+    CycleLayout
+    ReloadConfig
+    Quit
+}
+
+pub struct LuaContext {
+    pub session: str
+    pub workspace: u64
+    pub workspace_name: str
+    pub workspace_root: str
+    pub layout: str
+    pub cwd: str
+    pub pane_count: u64
+    pub cols: u64
+    pub rows: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum BarPosition {
+    Bottom
+    Top
+    None
+}
+
+@derive(Copy, Eq, Show)
+pub enum DividerStyle {
+    Thin
+    Heavy
+    Double
+    Dashed
+    None
+}
+
+@derive(Copy, Eq, Show)
+pub enum BorderStyle {
+    None
+    Rounded
+    Sharp
+}
+
+@derive(Copy, Eq, Show)
+pub enum ModalAlign {
+    Center
+    Top
+    Bottom
+}
+
+@derive(Eq)
+pub struct StyledSpan {
+    pub text: str
+    pub fg: Option<terminal.Color>
+    pub bg: Option<terminal.Color>
+    pub bold: bool
+}
+
+pub struct BarConfig {
+    pub position: BarPosition = .Bottom
+    pub separator: str = "  ·  "
+    pub padding: u64 = 1
+    pub left: Vec<str>
+    pub center: Vec<str>
+    pub right: Vec<str>
+}
+
+pub fn BarConfig.default() -> BarConfig {
+    BarConfig {
+        position: .Bottom,
+        separator: "  ·  ",
+        padding: 1,
+        left: ["session", "workspaces", "layout", "root", "zoom", "scroll", "plugins", "toast"],
+        center: [],
+        right: ["clock", "host"],
+    }
+}
+
+pub struct UiConfig {
+    pub dividers: DividerStyle = .Thin
+    pub modal_align: ModalAlign = .Center
+    pub modal_border: BorderStyle = .None
+    pub modal_width: u64 = 68
+    pub palette_title: str = "Commands"
+    pub palette_placeholder: str = "Search..."
+    pub palette_prompt: str = "> "
+    pub popup_border: BorderStyle = .None
+    pub popup_title_bar: bool = true
+    pub outer_gap_x: u64 = 0
+    pub outer_gap_y: u64 = 0
+    pub dim_inactive: bool = true
+}
+
+@derive(Eq)
+pub struct WidgetPlacement {
+    pub name: str
+    pub anchor: str
+    pub x: u64
+    pub y: u64
+    pub offset_x: i64
+    pub offset_y: i64
+    pub spans: Vec<StyledSpan>
+}
+
+pub struct Config {
+    pub binds: Vec<UserBind>
+    pub commands: Vec<PluginCommand>
+    pub custom_layouts: Vec<str>
+    pub custom_modules: Vec<str>
+    pub shell: Option<str>
+    pub theme: Theme
+    pub options: AppOptions
+    pub bar: BarConfig
+    pub ui: UiConfig
+    pub loaded_plugins: Vec<str>
+    pub has_status_widgets: bool
+    pub has_widgets: bool
+    pub has_event_hooks: bool
+    pub error: Option<str>
+}
+
+pub struct LuaRuntime {
+    pub vm: Option<lua.Vm>
+}
+
+pub fn LuaRuntime.empty() -> LuaRuntime {
+    LuaRuntime { vm: .None }
+}
+
+pub fn Config.default() -> Config {
+    Config {
+        binds: [],
+        commands: [],
+        custom_layouts: [],
+        custom_modules: [],
+        shell: .None,
+        theme: Theme.default(),
+        options: AppOptions {},
+        bar: BarConfig.default(),
+        ui: UiConfig {},
+        loaded_plugins: [],
+        has_status_widgets: false,
+        has_widgets: false,
+        has_event_hooks: false,
+        error: .None,
+    }
+}
+
+pub fn config_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) && xdg.len() > 0 {
+        return std.path.join(xdg, "bspmux")
+    }
+    let home = std.sys.Env.var("HOME") ?? "."
+    std.path.join(home, ".config/bspmux")
+}
+
+pub fn config_path() -> str needs { std.sys.Env } {
+    std.path.join(config_dir(), "init.lua")
+}
+
+pub fn plugins_dir(cfg_path: str) -> str {
+    let dir = std.path.parent(cfg_path) ?? "."
+    std.path.join(dir, "plugins")
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+pub fn ascii_lower_cp(cp: u32) -> u32 {
+    if cp >= 'A' && cp <= 'Z' { cp + 32 } else { cp }
+}
+
+priv fn ascii_lower_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        out.push_byte(ascii_lower_byte(s.byte(i)))
+    }
+    out.to_str() ?? s.clone()
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10)
+    } else {
+        .None
+    }
+}
+
+/// Parses `"#RRGGBB"` or `"transparent"` / `"default"` into a `terminal.Color`.
+pub fn parse_hex_color(spec: str) -> Option<terminal.Color> {
+    let s = ascii_lower_str(spec.trim())
+    if s == "transparent" || s == "default" || s == "none" {
+        return .Some(terminal.Color.Default)
+    }
+    let hex: view str = if s.starts_with("#") { s[1..] } else { s[..] }
+    if hex.len() != 6 {
+        return .None
+    }
+    let .Some(r1) = hex_nibble(hex.byte(0)) else { return .None }
+    let .Some(r2) = hex_nibble(hex.byte(1)) else { return .None }
+    let .Some(g1) = hex_nibble(hex.byte(2)) else { return .None }
+    let .Some(g2) = hex_nibble(hex.byte(3)) else { return .None }
+    let .Some(b1) = hex_nibble(hex.byte(4)) else { return .None }
+    let .Some(b2) = hex_nibble(hex.byte(5)) else { return .None }
+    .Some(terminal.rgb(r1 * 16 + r2, g1 * 16 + g2, b1 * 16 + b2))
+}
+
+/// Parses a key combo string like `"alt+g"`, `"alt+shift+t"`, `"alt+ctrl+f1"`.
+pub fn parse_key_combo(spec: str) -> Option<KeyCombo> {
+    let norm = ascii_lower_str(spec.trim())
+    if norm.len() == 0 {
+        return .None
+    }
+    let parts = norm.split("+")
+    let mods: u8 = 0
+    let key_code: Option<u32> = .None
+    for raw_part in parts {
+        let p = raw_part.trim()
+        if p.len() == 0 {
+            continue
+        }
+        if p == "alt" || p == "mod1" || p == "meta" {
+            mods = mods | terminal.MOD_ALT
+        } else if p == "ctrl" || p == "control" {
+            mods = mods | terminal.MOD_CTRL
+        } else if p == "shift" {
+            mods = mods | terminal.MOD_SHIFT
+        } else if p == "super" || p == "mod4" {
+            mods = mods | terminal.MOD_SUPER
+        } else if p == "enter" || p == "return" {
+            key_code = .Some(terminal.KEY_ENTER)
+        } else if p == "space" {
+            key_code = .Some(' ')
+        } else if p == "tab" {
+            key_code = .Some(terminal.KEY_TAB)
+        } else if p == "esc" || p == "escape" {
+            key_code = .Some(terminal.KEY_ESCAPE)
+        } else if p == "backspace" || p == "bs" {
+            key_code = .Some(terminal.KEY_BACKSPACE)
+        } else if p == "up" {
+            key_code = .Some(terminal.KEY_UP)
+        } else if p == "down" {
+            key_code = .Some(terminal.KEY_DOWN)
+        } else if p == "left" {
+            key_code = .Some(terminal.KEY_LEFT)
+        } else if p == "right" {
+            key_code = .Some(terminal.KEY_RIGHT)
+        } else if p == "pgup" || p == "pageup" {
+            key_code = .Some(terminal.KEY_PAGE_UP)
+        } else if p == "pgdn" || p == "pagedown" {
+            key_code = .Some(terminal.KEY_PAGE_DOWN)
+        } else if p == "home" {
+            key_code = .Some(terminal.KEY_HOME)
+        } else if p == "end" {
+            key_code = .Some(terminal.KEY_END)
+        } else if p == "del" || p == "delete" {
+            key_code = .Some(terminal.KEY_DELETE)
+        } else if p.starts_with("f") && p.len() >= 2 && p.len() <= 3 {
+            let num_s: view str = p[1..]
+            let n = std.num.parse_u64(num_s) ?? 0
+            if n >= 1 && n <= 12 {
+                key_code = .Some(terminal.KEY_F1 + (n - 1).to_u32())
+            } else {
+                return .None
+            }
+        } else if p.len() == 1 {
+            key_code = .Some(p.byte(0).to_u32())
+        } else {
+            return .None
+        }
+    }
+    match key_code {
+        .Some(code) => .Some(KeyCombo { code, mods })
+        .None => .None
+    }
+}
+
+/// Checks whether a terminal key event matches a parsed `KeyCombo`.
+pub fn key_combo_matches(combo: KeyCombo, code: u32, mods: u8, us_key: Option<u32>) -> bool {
+    let ev_code = match us_key {
+        .Some(u) if u >= 32 && u < 127 => ascii_lower_cp(u)
+        _ => ascii_lower_cp(code)
+    }
+    if ev_code != combo.code {
+        return false
+    }
+    let relevant: u8 = terminal.MOD_ALT | terminal.MOD_CTRL | terminal.MOD_SHIFT | terminal.MOD_SUPER
+    let mut_mods = mods & relevant
+    let effective_mods = if code >= 'A' && code <= 'Z' {
+        mut_mods | terminal.MOD_SHIFT
+    } else {
+        mut_mods
+    }
+    effective_mods == (combo.mods & relevant)
+}

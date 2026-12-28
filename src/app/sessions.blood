@@ -1,0 +1,508 @@
+namespace bspmux
+
+pub fn App.all_session_names(app: App) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for s in app.sessions {
+        if !names.contains(s.name) {
+            names.push(s.name.clone())
+        }
+    }
+    let on_disk = list_saved_sessions(app.data_dir)
+    for d in on_disk {
+        if !names.contains(d) {
+            names.push(d.clone())
+        }
+    }
+    names
+}
+
+/// Serializes one live `Session` into `SavedSession` in O(N) using a `pane_id -> idx` map.
+pub fn App.snapshot_session(mut app: App, s_idx: u64) -> SavedSession needs { std.sys.Fs } {
+    let sname = app.sessions[s_idx].name.clone()
+    let active_ws = app.sessions[s_idx].active_workspace
+    let saved_ws: Vec<SavedWorkspace> = []
+
+    // Build pane_id -> index map once to avoid O(N^2) linear scans at high pane counts.
+    let idx_map = Map.new<u64, u64>()
+    let p_total = app.panes.len_linear()
+    for i in 0..p_total {
+        idx_map.insert(app.panes[i].id, i)
+    }
+
+    for wi in 0..app.sessions[s_idx].workspaces.len() {
+        app.sessions[s_idx].workspaces[wi].tree.compact()
+        let num = app.sessions[s_idx].workspaces[wi].number
+        let wname = app.sessions[s_idx].workspaces[wi].name.clone()
+        let root = app.sessions[s_idx].workspaces[wi].root.clone()
+        let layout = app.sessions[s_idx].workspaces[wi].layout.clone()
+        let master_ratio = app.sessions[s_idx].workspaces[wi].master_ratio
+        let fp = app.sessions[s_idx].workspaces[wi].focused_pane
+        let zoomed = app.sessions[s_idx].workspaces[wi].zoomed
+        let tree_saved = tree_to_saved(app.sessions[s_idx].workspaces[wi].tree)
+        let pids = app.sessions[s_idx].workspaces[wi].tree.pane_ids()
+
+        let sp_list: Vec<SavedPane> = []
+        for pid in pids {
+            if idx_map.lookup(pid) is .Some(p_idx) {
+                let info = app.panes[p_idx].refresh_proc()
+                let cwd = if info.cwd.len() > 0 { info.cwd } else { app.panes[p_idx].cwd.clone() }
+                let title = app.panes[p_idx].display_name()
+                sp_list.push(SavedPane {
+                    id: pid,
+                    cwd: move cwd,
+                    cmdline: info.cmdline,
+                    title: move title,
+                })
+            }
+        }
+        saved_ws.push(SavedWorkspace {
+            number: num,
+            name: move wname,
+            root: move root,
+            layout: move layout,
+            master_ratio,
+            focused_pane: fp,
+            zoomed,
+            tree_root: tree_saved.0,
+            nodes: tree_saved.1,
+            panes: move sp_list,
+        })
+    }
+
+    SavedSession {
+        name: sname,
+        active_workspace: active_ws,
+        workspaces: move saved_ws,
+    }
+}
+
+pub fn App.save_now(mut app: App) needs { std.sys.Fs } {
+    app.save_due_ns = 0
+    for si in 0..app.sessions.len() {
+        let snap = app.snapshot_session(si)
+        let _ = try save_session(app.data_dir, snap)
+    }
+    let active_name = if app.active_session_idx < app.sessions.len() {
+        app.sessions[app.active_session_idx].name.clone()
+    } else {
+        "0"
+    }
+    let all_names = app.all_session_names()
+    let _ = try save_index(app.data_dir, SavedIndex {
+        active_session: active_name,
+        sessions: move all_names,
+    })
+}
+
+pub fn App.schedule_debounced_save(mut app: App, now_ns: u64) {
+    app.save_due_ns = now_ns + app.config.options.save_debounce_ms * 1_000_000
+}
+
+/// Restores a `SavedSession` from disk into a live `Session` (spawning all saved panes).
+pub fn App.restore_or_create_session(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    session_name: str,
+    fallback_cwd: str,
+) -> u64 needs { std.sys.Fs, std.sys.Poll, pty.PtySys } fails { std.sys.IoError } {
+    // Check if already live in memory.
+    for i in 0..app.sessions.len() {
+        if app.sessions[i].name == session_name {
+            return i
+        }
+    }
+
+    let area = app.pane_area()
+    if load_session(app.data_dir, session_name) is .Some(saved) && saved.workspaces.len() > 0 {
+        let live_ws: Vec<Workspace> = []
+        for sw in saved.workspaces {
+            let old_tree = tree_from_saved(sw.tree_root, sw.nodes)
+            if old_tree.is_empty() {
+                continue
+            }
+            let lay = old_tree.layout(area)
+            let id_map = Map.new<u64, u64>()
+            let spawned_any = false
+
+            let sw_root_ok = sw.root.len() > 0 && (std.sys.Fs.exists(sw.root) ?? false)
+            let ws_fallback_cwd = if sw_root_ok { sw.root.clone() } else { fallback_cwd.clone() }
+
+            for sp in sw.panes {
+                let r = lay.rect_of(sp.id) ?? area
+                let use_cwd = if sp.cwd.len() > 0 && (std.sys.Fs.exists(sp.cwd) ?? false) {
+                    sp.cwd.clone()
+                } else {
+                    ws_fallback_cwd.clone()
+                }
+                let new_id = app.next_pane_id
+                app.next_pane_id += 1
+                let spawned: Option<Pane> = if app.config.options.auto_revive && sp.cmdline.len() > 0 {
+                    match try Pane.spawn_command(
+                        new_id,
+                        app.shell,
+                        "",
+                        sp.cmdline,
+                        use_cwd,
+                        r.w,
+                        r.h,
+                        session_name,
+                        true,
+                        app.config.options.scrollback,
+                    ) {
+                        .Ok(p) => .Some(move p)
+                        .Err(_) => match try Pane.spawn_shell(new_id, app.shell, use_cwd, r.w, r.h, session_name, app.config.options.scrollback) {
+                            .Ok(p2) => .Some(move p2)
+                            .Err(_) => .None
+                        }
+                    }
+                } else {
+                    match try Pane.spawn_shell(new_id, app.shell, use_cwd, r.w, r.h, session_name, app.config.options.scrollback) {
+                        .Ok(p2) => .Some(move p2)
+                        .Err(_) => .None
+                    }
+                }
+                if move spawned is .Some(p) {
+                    let _ = app.register_pane(mut poller, move p)
+                    id_map.insert(sp.id, new_id)
+                    spawned_any = true
+                }
+            }
+
+            if !spawned_any {
+                continue
+            }
+            // Remap leaf pane IDs in the restored BSP tree.
+            let remapped_nodes: Vec<NodeKind> = []
+            for n in old_tree.nodes {
+                match n {
+                    .Leaf { pane_id } => {
+                        if id_map.lookup(pane_id) is .Some(nid) {
+                            remapped_nodes.push(NodeKind.Leaf { pane_id: nid })
+                        } else {
+                            remapped_nodes.push(NodeKind.Empty)
+                        }
+                    }
+                    other => remapped_nodes.push(other)
+                }
+            }
+            let new_tree = BspTree { nodes: move remapped_nodes, root: old_tree.root }
+            let new_focus = id_map.lookup(sw.focused_pane) ?? (new_tree.first_pane() ?? 0)
+            let ws_layout = if sw.layout.len() > 0 { sw.layout.clone() } else { app.config.options.default_layout.clone() }
+            let ws_ratio = if sw.master_ratio >= RATIO_MIN && sw.master_ratio <= RATIO_MAX {
+                sw.master_ratio
+            } else {
+                app.config.options.master_ratio
+            }
+            live_ws.push(Workspace {
+                number: sw.number,
+                name: sw.name.clone(),
+                root: sw.root.clone(),
+                layout: move ws_layout,
+                master_ratio: ws_ratio,
+                tree: move new_tree,
+                focused_pane: new_focus,
+                zoomed: sw.zoomed,
+            })
+        }
+
+        if live_ws.len() > 0 {
+            let idx = app.sessions.len()
+            app.sessions.push(Session {
+                name: session_name.clone(),
+                workspaces: move live_ws,
+                active_workspace: saved.active_workspace,
+            })
+            return idx
+        }
+    }
+
+    // Create a fresh session with workspace 1 and a single shell pane.
+    let pid = app.next_pane_id
+    app.next_pane_id += 1
+    let pane = Pane.spawn_shell(pid, app.shell, fallback_cwd, area.w, area.h, session_name, app.config.options.scrollback)?
+    let _ = app.register_pane(mut poller, move pane)
+    let ws = Workspace {
+        number: 1,
+        name: "",
+        root: "",
+        layout: app.config.options.default_layout.clone(),
+        master_ratio: app.config.options.master_ratio,
+        tree: BspTree.single(pid),
+        focused_pane: pid,
+        zoomed: false,
+    }
+    let idx = app.sessions.len()
+    app.sessions.push(Session {
+        name: session_name.clone(),
+        workspaces: [move ws],
+        active_workspace: 1,
+    })
+    idx
+}
+priv fn sort_workspaces(mut ws_list: Vec<Workspace>) {
+    ws_list.sort_by { a, b => a.number.cmp(b.number) }
+}
+
+/// Switches to workspace `num` (1..=9), creating it on the fly if empty.
+pub fn App.switch_workspace(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    num: u64,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    if num < 1 || num > 9 {
+        return
+    }
+    let s_idx = app.active_session_idx
+    for ws in app.sessions[s_idx].workspaces {
+        if ws.number == num {
+            app.sessions[s_idx].active_workspace = num
+            app.sync_active_layout_sizes()
+            app.schedule_debounced_save(now_ns)
+            app.refresh_plugin_status()
+            app.emit_lua_event(mut poller, "workspace_switch", now_ns)
+            app.needs_render = true
+            return
+        }
+    }
+    // Workspace does not exist yet -> spawn a new workspace with 1 shell in focused pane's cwd.
+    let spawn_cwd = app.focused_pane_live_cwd()
+    let area = app.pane_area()
+    let sess_name = app.sessions[s_idx].name.clone()
+    let new_pid = app.next_pane_id
+    app.next_pane_id += 1
+    match try Pane.spawn_shell(new_pid, app.shell, spawn_cwd, area.w, area.h, sess_name, app.config.options.scrollback) {
+        .Ok(p) => {
+            let _ = app.register_pane(mut poller, move p)
+            app.sessions[s_idx].workspaces.push(Workspace {
+                number: num,
+                name: "",
+                root: "",
+                layout: app.config.options.default_layout.clone(),
+                master_ratio: app.config.options.master_ratio,
+                tree: BspTree.single(new_pid),
+                focused_pane: new_pid,
+                zoomed: false,
+            })
+            sort_workspaces(mut app.sessions[s_idx].workspaces)
+            app.sessions[s_idx].active_workspace = num
+            app.sync_active_layout_sizes()
+            app.schedule_debounced_save(now_ns)
+            app.refresh_plugin_status()
+            app.emit_lua_event(mut poller, "workspace_switch", now_ns)
+            app.needs_render = true
+        }
+        .Err(e) => {
+            app.set_toast("workspace failed: ${e.kind}", now_ns)
+        }
+    }
+}
+
+/// Moves the focused pane to workspace `dest_num` (1..=9).
+pub fn App.move_pane_to_workspace(
+    mut app: App,
+    dest_num: u64,
+    now_ns: u64,
+) needs { std.sys.Fs, pty.PtySys, std.os.Libc } {
+    if dest_num < 1 || dest_num > 9 {
+        return
+    }
+    let .Some(src_wi) = app.active_ws_idx() else { return }
+    let s_idx = app.active_session_idx
+    let src_num = app.sessions[s_idx].workspaces[src_wi].number
+    if src_num == dest_num {
+        return
+    }
+    let pid = app.sessions[s_idx].workspaces[src_wi].focused_pane
+    let area = app.pane_area()
+
+    // Remove from source workspace tree.
+    let next_src_focus = app.sessions[s_idx].workspaces[src_wi].tree.remove(pid)
+    match next_src_focus {
+        .Some(nf) => {
+            app.sessions[s_idx].workspaces[src_wi].focused_pane = nf
+            app.sessions[s_idx].workspaces[src_wi].zoomed = false
+        }
+        .None => {
+            let _ = try app.sessions[s_idx].workspaces.remove(src_wi)
+        }
+    }
+
+    // Insert into destination workspace (creating if needed).
+    let found_dest: Option<u64> = .None
+    for wi in 0..app.sessions[s_idx].workspaces.len() {
+        if app.sessions[s_idx].workspaces[wi].number == dest_num {
+            found_dest = .Some(wi)
+            break
+        }
+    }
+    match found_dest {
+        .Some(di) => {
+            let dest_fp = app.sessions[s_idx].workspaces[di].focused_pane
+            app.sessions[s_idx].workspaces[di].zoomed = false
+            let _ = app.sessions[s_idx].workspaces[di].tree.auto_split(dest_fp, pid, area)
+            app.sessions[s_idx].workspaces[di].focused_pane = pid
+        }
+        .None => {
+            app.sessions[s_idx].workspaces.push(Workspace {
+                number: dest_num,
+                name: "",
+                root: "",
+                layout: app.config.options.default_layout.clone(),
+                master_ratio: app.config.options.master_ratio,
+                tree: BspTree.single(pid),
+                focused_pane: pid,
+                zoomed: false,
+            })
+            sort_workspaces(mut app.sessions[s_idx].workspaces)
+        }
+    }
+    app.sessions[s_idx].active_workspace = dest_num
+    app.sync_active_layout_sizes()
+    app.save_now()
+    app.set_toast("moved to ws ${dest_num}", now_ns)
+}
+
+pub fn App.switch_session(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    name: str,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    if !is_valid_session_name(name) {
+        app.set_toast("invalid session name", now_ns)
+        return
+    }
+    app.save_now()
+    let cwd = app.focused_pane_live_cwd()
+    match try app.restore_or_create_session(mut poller, name, cwd) {
+        .Ok(idx) => {
+            app.active_session_idx = idx
+            app.sync_active_layout_sizes()
+            app.save_now()
+            app.refresh_plugin_status()
+            app.emit_lua_event(mut poller, "session_switch", now_ns)
+            app.set_toast("session: ${name}", now_ns)
+        }
+        .Err(e) => {
+            app.set_toast("session failed: ${e.kind}", now_ns)
+        }
+    }
+}
+
+pub fn App.create_new_numbered_session(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    let existing = app.all_session_names()
+    let name = next_numbered_session_name(existing)
+    app.switch_session(mut poller, name, now_ns)
+}
+
+pub fn App.rename_active_session(
+    mut app: App,
+    new_name: str,
+    now_ns: u64,
+) needs { std.sys.Fs } {
+    let trimmed = new_name.trim()
+    if !is_valid_session_name(trimmed) {
+        app.set_toast("invalid session name", now_ns)
+        return
+    }
+    let old_name = app.sessions[app.active_session_idx].name.clone()
+    if old_name == trimmed {
+        return
+    }
+    let existing = app.all_session_names()
+    if existing.contains(trimmed) {
+        app.set_toast("session '${trimmed}' already exists", now_ns)
+        return
+    }
+    app.sessions[app.active_session_idx].name = trimmed.clone()
+    delete_session_file(app.data_dir, old_name)
+    app.save_now()
+    app.set_toast("session renamed -> ${trimmed}", now_ns)
+}
+
+pub fn App.delete_session(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    target_name: str,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    let cur_name = app.sessions[app.active_session_idx].name.clone()
+    if cur_name == target_name {
+        if app.sessions.len() <= 1 {
+            app.set_toast("cannot delete only active session", now_ns)
+            return
+        }
+    }
+    // Close all panes belonging to target session if it's live.
+    let found_idx: Option<u64> = .None
+    for i in 0..app.sessions.len() {
+        if app.sessions[i].name == target_name {
+            found_idx = .Some(i)
+            break
+        }
+    }
+    if found_idx is .Some(si) {
+        let pids: Vec<u64> = []
+        for ws in app.sessions[si].workspaces {
+            let wp = ws.tree.pane_ids()
+            for pid in wp { pids.push(pid) }
+        }
+        for pid in pids {
+            app.close_pane_by_id(mut poller, pid)
+        }
+        let _ = try app.sessions.remove(si)
+        if app.active_session_idx >= app.sessions.len() {
+            app.active_session_idx = app.sessions.len() - 1
+        }
+    }
+    delete_session_file(app.data_dir, target_name)
+    app.sync_active_layout_sizes()
+    app.save_now()
+    app.set_toast("deleted session '${target_name}'", now_ns)
+}
+pub fn App.reap_exited_panes(
+    mut app: App,
+    mut poller: std.sys.Poller,
+) needs { std.sys.Fs, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    // Check popup pane first.
+    if app.popup_pane_id is .Some(ppid) {
+        if app.find_pane_idx(ppid) is .Some(pi) && app.panes[pi].exited {
+            app.close_pane_by_id(mut poller, ppid)
+            app.popup_pane_id = .None
+            app.popup_label = ""
+            app.popup_bind_idx = .None
+            app.needs_render = true
+        }
+    }
+
+    // Collect exited workspace pane IDs.
+    let dead: Vec<u64> = []
+    let n = app.panes.len_linear()
+    for i in 0..n {
+        if app.panes[i].exited {
+            dead.push(app.panes[i].id)
+        }
+    }
+    for dpid in dead {
+        let found_loc: Option<(u64, u64)> = .None
+        for si in 0..app.sessions.len() {
+            for wi in 0..app.sessions[si].workspaces.len() {
+                let ids = app.sessions[si].workspaces[wi].tree.pane_ids()
+                if ids.contains(dpid) {
+                    found_loc = .Some((si, wi))
+                    break
+                }
+            }
+            if found_loc is .Some(_) { break }
+        }
+        match found_loc {
+            .Some(loc) => app.close_pane_in_workspace(mut poller, loc.0, loc.1, dpid)
+            .None => app.close_pane_by_id(mut poller, dpid)
+        }
+    }
+}

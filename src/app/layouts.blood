@@ -1,0 +1,308 @@
+namespace bspmux
+
+pub fn App.lua_context(app: App) -> LuaContext {
+    let s_name = if app.active_session_idx < app.sessions.len() {
+        app.sessions[app.active_session_idx].name.clone()
+    } else {
+        "0"
+    }
+    let ws_num: u64 = 1
+    let ws_name = ""
+    let ws_root = ""
+    let ws_layout = "bsp"
+    let pane_count: u64 = 0
+    if app.active_ws_idx() is .Some(wi) {
+        let s_idx = app.active_session_idx
+        ws_num = app.sessions[s_idx].workspaces[wi].number
+        ws_name = app.workspace_label(app.sessions[s_idx].workspaces[wi])
+        ws_root = app.sessions[s_idx].workspaces[wi].root.clone()
+        ws_layout = app.sessions[s_idx].workspaces[wi].layout.clone()
+        pane_count = app.sessions[s_idx].workspaces[wi].tree.pane_count()
+    }
+    let cwd = if app.focused_pane_id() is .Some(pid) {
+        if app.find_pane_idx(pid) is .Some(pi) {
+            app.panes[pi].cwd.clone()
+        } else {
+            ""
+        }
+    } else {
+        ""
+    }
+    LuaContext {
+        session: s_name,
+        workspace: ws_num,
+        workspace_name: ws_name,
+        workspace_root: ws_root,
+        layout: ws_layout,
+        cwd,
+        pane_count,
+        cols: app.cols,
+        rows: app.rows,
+    }
+}
+
+/// Returns all available layout names (built-ins + Lua plugin layouts, deduplicated).
+pub fn App.available_layouts(app: App) -> Vec<str> {
+    let names = builtin_layout_names()
+    for cl in app.config.custom_layouts {
+        if !names.contains(cl) {
+            names.push(cl.clone())
+        }
+    }
+    names
+}
+
+/// Computes the active geometry for a workspace, supporting built-in and Lua plugin layouts.
+pub fn App.compute_workspace_layout(mut app: App, s_idx: u64, w_idx: u64, area: Rect) -> TreeLayout {
+    let lay_name = app.sessions[s_idx].workspaces[w_idx].layout.clone()
+    let master_ratio = app.sessions[s_idx].workspaces[w_idx].master_ratio
+    let fp = app.sessions[s_idx].workspaces[w_idx].focused_pane
+    let pane_ids = app.sessions[s_idx].workspaces[w_idx].tree.pane_ids()
+
+    // Custom Lua layout takes priority so plugins can add or even override built-in layouts.
+    if app.config.custom_layouts.contains(lay_name) {
+        if app.lua_rt.eval_layout(lay_name, pane_ids, fp, area, master_ratio) is .Some(custom_lay) {
+            return move custom_lay
+        }
+    }
+
+    if lay_name == "master" {
+        return layout_master(pane_ids, area, master_ratio)
+    }
+    if lay_name == "monocle" {
+        return layout_monocle(pane_ids, fp, area)
+    }
+    if lay_name == "fibonacci" {
+        return layout_fibonacci(pane_ids, area, master_ratio)
+    }
+    app.sessions[s_idx].workspaces[w_idx].tree.layout(area)
+}
+
+pub fn App.set_active_layout(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    name: str,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    let .Some(wi) = app.active_ws_idx() else { return }
+    let s_idx = app.active_session_idx
+    let avail = app.available_layouts()
+    if !avail.contains(name) {
+        app.set_toast("unknown layout: ${name}", now_ns)
+        return
+    }
+    app.sessions[s_idx].workspaces[wi].layout = name.clone()
+    app.sessions[s_idx].workspaces[wi].zoomed = false
+    app.sync_active_layout_sizes()
+    app.save_now()
+    app.refresh_plugin_status()
+    app.set_toast("layout: ${name}", now_ns)
+    app.emit_lua_event(mut poller, "layout_change", now_ns)
+}
+
+pub fn App.cycle_active_layout(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    let .Some(wi) = app.active_ws_idx() else { return }
+    let s_idx = app.active_session_idx
+    let cur = app.sessions[s_idx].workspaces[wi].layout.clone()
+    let avail = app.available_layouts()
+    if avail.len() == 0 {
+        return
+    }
+    let next_idx: u64 = 0
+    for i in 0..avail.len() {
+        if avail[i] == cur {
+            next_idx = (i + 1) % avail.len()
+            break
+        }
+    }
+    let next_name = avail[next_idx].clone()
+    app.set_active_layout(mut poller, next_name, now_ns)
+}
+pub fn App.focus_pane(mut app: App, new_pid: u64) needs { pty.PtySys, std.os.Libc } {
+    let .Some(w_idx) = app.active_ws_idx() else { return }
+    let s_idx = app.active_session_idx
+    let old_pid = app.sessions[s_idx].workspaces[w_idx].focused_pane
+    if old_pid == new_pid {
+        return
+    }
+    if app.find_pane_idx(old_pid) is .Some(oi) {
+        app.panes[oi].send_focus(false)
+    }
+    app.sessions[s_idx].workspaces[w_idx].focused_pane = new_pid
+    if app.find_pane_idx(new_pid) is .Some(ni) {
+        app.panes[ni].send_focus(true)
+    }
+    app.needs_render = true
+}
+
+pub fn App.do_auto_split(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    explicit_cmd: str,
+    explicit_argv: [str],
+    explicit_cwd: str,
+    stay: bool,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    let .Some(w_idx) = app.active_ws_idx() else { return }
+    let s_idx = app.active_session_idx
+    let area = app.pane_area()
+    let spawn_cwd = app.resolve_spawn_cwd(explicit_cwd)
+    let sess_name = app.sessions[s_idx].name.clone()
+
+    // Unzoom when splitting so the user sees the new split immediately.
+    app.sessions[s_idx].workspaces[w_idx].zoomed = false
+
+    let target_pid = app.sessions[s_idx].workspaces[w_idx].focused_pane
+    let new_pid = app.next_pane_id
+    app.next_pane_id += 1
+
+    let spawned = if explicit_cmd.len() > 0 || explicit_argv.len() > 0 {
+        try Pane.spawn_command(new_pid, app.shell, explicit_cmd, explicit_argv, spawn_cwd, area.w, area.h, sess_name, stay, app.config.options.scrollback)
+    } else {
+        try Pane.spawn_shell(new_pid, app.shell, spawn_cwd, area.w, area.h, sess_name, app.config.options.scrollback)
+    }
+    match move spawned {
+        .Ok(p) => {
+            let _ = app.register_pane(mut poller, move p)
+            let _ = app.sessions[s_idx].workspaces[w_idx].tree.auto_split(target_pid, new_pid, area)
+            app.focus_pane(new_pid)
+            app.sync_active_layout_sizes()
+            app.schedule_debounced_save(now_ns)
+            app.refresh_plugin_status()
+            app.emit_lua_event(mut poller, "pane_split", now_ns)
+            app.needs_render = true
+        }
+        .Err(e) => {
+            app.set_toast("spawn failed: ${e.kind}", now_ns)
+        }
+    }
+}
+
+pub fn App.open_popup(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    bind_idx: Option<u64>,
+    label: str,
+    cmd_str: str,
+    argv: [str],
+    explicit_cwd: str,
+    stay: bool,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    // Toggle off if same popup bind is pressed while open.
+    if app.popup_pane_id is .Some(existing) {
+        let same = bind_idx is .Some(_) && bind_idx == app.popup_bind_idx
+        app.close_pane_by_id(mut poller, existing)
+        app.popup_pane_id = .None
+        app.popup_label = ""
+        app.popup_bind_idx = .None
+        app.needs_render = true
+        if same {
+            return
+        }
+    }
+    let area = app.pane_area()
+    let inner = popup_rects(area, app.config.options.popup_width, app.config.options.popup_height).1
+    let spawn_cwd = app.resolve_spawn_cwd(explicit_cwd)
+    let sess_name = app.sessions[app.active_session_idx].name.clone()
+    let new_pid = app.next_pane_id
+    app.next_pane_id += 1
+
+    match try Pane.spawn_command(new_pid, app.shell, cmd_str, argv, spawn_cwd, inner.w, inner.h, sess_name, stay, app.config.options.scrollback) {
+        .Ok(p) => {
+            let _ = app.register_pane(mut poller, move p)
+            app.popup_pane_id = .Some(new_pid)
+            app.popup_label = label.clone()
+            app.popup_bind_idx = bind_idx
+            app.needs_render = true
+        }
+        .Err(e) => {
+            app.set_toast("popup failed: ${e.kind}", now_ns)
+        }
+    }
+}
+
+pub fn App.close_pane_in_workspace(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    s_idx: u64,
+    w_idx: u64,
+    pane_id: u64,
+) needs { std.sys.Fs, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    app.close_pane_by_id(mut poller, pane_id)
+    let next_focus = app.sessions[s_idx].workspaces[w_idx].tree.remove(pane_id)
+    match next_focus {
+        .Some(nf) => {
+            if app.sessions[s_idx].workspaces[w_idx].focused_pane == pane_id {
+                app.sessions[s_idx].workspaces[w_idx].focused_pane = nf
+            }
+            if app.sessions[s_idx].workspaces[w_idx].tree.pane_count() <= 1 {
+                app.sessions[s_idx].workspaces[w_idx].zoomed = false
+            }
+            if s_idx == app.active_session_idx {
+                app.sync_active_layout_sizes()
+            }
+            app.save_now()
+            app.needs_render = true
+        }
+        .None => {
+            // Workspace is now empty -> remove it.
+            let _ = try app.sessions[s_idx].workspaces.remove(w_idx)
+            if app.sessions[s_idx].workspaces.len() == 0 {
+                // Last pane of the session closed!
+                if s_idx == app.active_session_idx {
+                    app.save_now()
+                    app.running = false
+                }
+            } else {
+                let next_wi = if w_idx > 0 { w_idx - 1 } else { 0 }
+                app.sessions[s_idx].active_workspace = app.sessions[s_idx].workspaces[next_wi].number
+                if s_idx == app.active_session_idx {
+                    app.sync_active_layout_sizes()
+                }
+                app.save_now()
+                app.needs_render = true
+            }
+        }
+    }
+}
+
+pub fn App.close_focused_pane(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    if app.popup_pane_id is .Some(ppid) {
+        app.close_pane_by_id(mut poller, ppid)
+        app.popup_pane_id = .None
+        app.popup_label = ""
+        app.popup_bind_idx = .None
+        app.needs_render = true
+        return
+    }
+    let .Some(w_idx) = app.active_ws_idx() else { return }
+    let s_idx = app.active_session_idx
+    let fp = app.sessions[s_idx].workspaces[w_idx].focused_pane
+    app.close_pane_in_workspace(mut poller, s_idx, w_idx, fp)
+    if app.running {
+        app.refresh_plugin_status()
+        app.emit_lua_event(mut poller, "pane_close", now_ns)
+    }
+}
+pub fn App.toggle_zoom(mut app: App) needs { std.sys.Fs, pty.PtySys, std.os.Libc } {
+    let .Some(wi) = app.active_ws_idx() else { return }
+    let s_idx = app.active_session_idx
+    if app.sessions[s_idx].workspaces[wi].tree.pane_count() <= 1 {
+        app.sessions[s_idx].workspaces[wi].zoomed = false
+        return
+    }
+    app.sessions[s_idx].workspaces[wi].zoomed = !app.sessions[s_idx].workspaces[wi].zoomed
+    app.sync_active_layout_sizes()
+    app.save_now()
+    app.needs_render = true
+}

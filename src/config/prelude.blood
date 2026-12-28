@@ -1,0 +1,350 @@
+namespace bspmux
+
+const LUA_PRELUDE: str = """
+__bspmux_binds = {}
+__bspmux_commands = {}
+__bspmux_callbacks = {}
+__bspmux_hooks = {}
+__bspmux_status_fns = {}
+__bspmux_layouts = {}
+__bspmux_layout_order = {}
+__bspmux_modules = {}
+__bspmux_module_order = {}
+__bspmux_module_clicks = {}
+__bspmux_widgets = {}
+__bspmux_bar = {}
+__bspmux_ui = {}
+__bspmux_theme = {}
+__bspmux_opts = {}
+__bspmux_actions = {}
+__bspmux_shell = nil
+__bspmux_next_cb = 1
+
+bspmux = {}
+
+local function push_action(a)
+    __bspmux_actions[#__bspmux_actions + 1] = a
+end
+
+function bspmux.bind(combo, target, opts)
+    opts = opts or {}
+    local cb_id = 0
+    local cmd = target
+    if type(target) == "function" then
+        cb_id = __bspmux_next_cb
+        __bspmux_next_cb = __bspmux_next_cb + 1
+        __bspmux_callbacks[cb_id] = target
+        cmd = ""
+    end
+    __bspmux_binds[#__bspmux_binds + 1] = {
+        combo = combo,
+        cmd = cmd,
+        callback_id = cb_id,
+        mode = opts.mode or "split",
+        stay = opts.stay == true,
+        cwd = opts.cwd or "",
+        label = opts.label or ""
+    }
+end
+
+function bspmux.command(title, target, opts)
+    opts = opts or {}
+    local id = #__bspmux_commands + 1
+    local cb_id = 0
+    local cmd = target
+    if type(target) == "function" then
+        cb_id = __bspmux_next_cb
+        __bspmux_next_cb = __bspmux_next_cb + 1
+        __bspmux_callbacks[cb_id] = target
+        cmd = ""
+    end
+    __bspmux_commands[id] = {
+        id = cb_id,
+        category = opts.category or "Plugins",
+        title = title,
+        detail = opts.detail or "",
+        shortcut = opts.shortcut or "",
+        cmd = cmd,
+        mode = opts.mode or "split",
+        stay = opts.stay == true,
+        cwd = opts.cwd or "",
+        has_callback = cb_id > 0
+    }
+end
+
+function bspmux.on(event, fn)
+    if type(event) ~= "string" or type(fn) ~= "function" then return end
+    if __bspmux_hooks[event] == nil then
+        __bspmux_hooks[event] = {}
+    end
+    local list = __bspmux_hooks[event]
+    list[#list + 1] = fn
+end
+
+function bspmux.status(fn)
+    if type(fn) == "function" then
+        __bspmux_status_fns[#__bspmux_status_fns + 1] = fn
+    elseif type(fn) == "string" then
+        local txt = fn
+        __bspmux_status_fns[#__bspmux_status_fns + 1] = function() return txt end
+    end
+end
+
+function bspmux.layout(name, fn)
+    if type(name) ~= "string" or #name == 0 or type(fn) ~= "function" then return end
+    if __bspmux_layouts[name] == nil then
+        __bspmux_layout_order[#__bspmux_layout_order + 1] = name
+    end
+    __bspmux_layouts[name] = fn
+end
+
+function bspmux.theme(tbl)
+    if type(tbl) ~= "table" then return end
+    for k, v in pairs(tbl) do
+        __bspmux_theme[k] = v
+    end
+end
+
+function bspmux.bar(tbl)
+    if type(tbl) ~= "table" then return end
+    for k, v in pairs(tbl) do
+        __bspmux_bar[k] = v
+    end
+end
+
+function bspmux.ui(tbl)
+    if type(tbl) ~= "table" then return end
+    for k, v in pairs(tbl) do
+        __bspmux_ui[k] = v
+    end
+end
+
+function bspmux.module(name, spec)
+    if type(name) ~= "string" or #name == 0 then return end
+    if __bspmux_modules[name] == nil then
+        __bspmux_module_order[#__bspmux_module_order + 1] = name
+    end
+    if type(spec) == "function" then
+        __bspmux_modules[name] = spec
+        __bspmux_module_clicks[name] = nil
+    elseif type(spec) == "string" then
+        local txt = spec
+        __bspmux_modules[name] = function() return txt end
+        __bspmux_module_clicks[name] = nil
+    elseif type(spec) == "table" then
+        if type(spec.render) == "function" then
+            __bspmux_modules[name] = spec.render
+        elseif type(spec.text) == "string" then
+            local s = spec
+            __bspmux_modules[name] = function() return s end
+        end
+        if type(spec.on_click) == "function" then
+            __bspmux_module_clicks[name] = spec.on_click
+        else
+            __bspmux_module_clicks[name] = nil
+        end
+    end
+end
+
+function bspmux.widget(name, spec)
+    if type(name) ~= "string" or #name == 0 or type(spec) ~= "table" then return end
+    local rfn = nil
+    if type(spec.render) == "function" then
+        rfn = spec.render
+    elseif type(spec.text) == "string" then
+        local s = spec
+        rfn = function() return s end
+    end
+    if rfn == nil then return end
+    if type(spec.on_click) == "function" then
+        __bspmux_module_clicks["widget:" .. name] = spec.on_click
+    end
+    local entry = {
+        name = name,
+        anchor = spec.anchor or "top_right",
+        x = spec.x or 0,
+        y = spec.y or 0,
+        offset_x = spec.offset_x or 0,
+        offset_y = spec.offset_y or 0,
+        render = rfn
+    }
+    for i = 1, #__bspmux_widgets do
+        if __bspmux_widgets[i].name == name then
+            __bspmux_widgets[i] = entry
+            return
+        end
+    end
+    __bspmux_widgets[#__bspmux_widgets + 1] = entry
+end
+
+function bspmux.options(tbl)
+    if type(tbl) ~= "table" then return end
+    for k, v in pairs(tbl) do
+        __bspmux_opts[k] = v
+        if k == "shell" and type(v) == "string" then
+            __bspmux_shell = v
+        end
+    end
+end
+
+function bspmux.set_shell(path)
+    __bspmux_shell = path
+end
+
+-- Imperative host actions callable from callbacks and hooks
+function bspmux.toast(msg) push_action({ kind = "toast", text = tostring(msg or "") }) end
+function bspmux.split(cmd, opts)
+    opts = opts or {}
+    push_action({ kind = "split", cmd = cmd or "", cwd = opts.cwd or "", stay = opts.stay == true })
+end
+function bspmux.popup(cmd, opts)
+    opts = opts or {}
+    push_action({ kind = "popup", label = opts.label or tostring(cmd or "popup"), cmd = cmd or "", cwd = opts.cwd or "", stay = opts.stay == true })
+end
+function bspmux.close_pane() push_action({ kind = "close_pane" }) end
+function bspmux.zoom() push_action({ kind = "zoom" }) end
+function bspmux.switch_workspace(n) push_action({ kind = "switch_workspace", number = n }) end
+function bspmux.switch_session(name) push_action({ kind = "switch_session", text = tostring(name or "") }) end
+function bspmux.new_session() push_action({ kind = "new_session" }) end
+function bspmux.set_root(path) push_action({ kind = "set_root", text = tostring(path or "") }) end
+function bspmux.clear_root() push_action({ kind = "clear_root" }) end
+function bspmux.rename_workspace(name) push_action({ kind = "rename_workspace", text = tostring(name or "") }) end
+function bspmux.rename_session(name) push_action({ kind = "rename_session", text = tostring(name or "") }) end
+function bspmux.send_keys(text) push_action({ kind = "send_keys", text = tostring(text or "") }) end
+function bspmux.set_layout(name) push_action({ kind = "set_layout", text = tostring(name or "") }) end
+function bspmux.cycle_layout() push_action({ kind = "cycle_layout" }) end
+function bspmux.reload() push_action({ kind = "reload" }) end
+function bspmux.quit() push_action({ kind = "quit" }) end
+
+-- Top-level ergonomic aliases (100% compatible with minimal init.lua)
+bind = bspmux.bind
+set_shell = bspmux.set_shell
+
+function __bspmux_invoke_cb(cb_id, ctx)
+    __bspmux_actions = {}
+    local fn = __bspmux_callbacks[cb_id]
+    if fn ~= nil then
+        fn(ctx)
+    end
+    return __bspmux_actions
+end
+
+function __bspmux_emit(event, ctx)
+    __bspmux_actions = {}
+    local list = __bspmux_hooks[event]
+    if list ~= nil then
+        for i = 1, #list do
+            list[i](ctx)
+        end
+    end
+    return __bspmux_actions
+end
+
+function __bspmux_eval_status(ctx)
+    local out = {}
+    for i = 1, #__bspmux_status_fns do
+        local res = __bspmux_status_fns[i](ctx)
+        if type(res) == "string" and #res > 0 then
+            out[#out + 1] = { text = res, color = "" }
+        elseif type(res) == "table" and type(res.text) == "string" and #res.text > 0 then
+            out[#out + 1] = { text = res.text, color = res.color or "" }
+        end
+    end
+    return out
+end
+
+function __bspmux_eval_layout(name, panes, area, opts)
+    local fn = __bspmux_layouts[name]
+    if fn == nil then return nil end
+    return fn(panes, area, opts)
+end
+
+function __bspmux_normalize_spans(res)
+    local spans = {}
+    if type(res) == "string" then
+        if #res > 0 then
+            spans[1] = { text = res, fg = "", bg = "", bold = false }
+        end
+    elseif type(res) == "table" then
+        if type(res.text) == "string" then
+            if #res.text > 0 then
+                spans[1] = {
+                    text = res.text,
+                    fg = res.fg or res.color or "",
+                    bg = res.bg or "",
+                    bold = res.bold == true
+                }
+            end
+        else
+            for i = 1, #res do
+                local item = res[i]
+                if type(item) == "string" and #item > 0 then
+                    spans[#spans + 1] = { text = item, fg = "", bg = "", bold = false }
+                elseif type(item) == "table" and type(item.text) == "string" and #item.text > 0 then
+                    spans[#spans + 1] = {
+                        text = item.text,
+                        fg = item.fg or item.color or "",
+                        bg = item.bg or "",
+                        bold = item.bold == true
+                    }
+                end
+            end
+        end
+    end
+    return spans
+end
+
+function __bspmux_eval_modules(ctx)
+    local out = {}
+    for i = 1, #__bspmux_module_order do
+        local name = __bspmux_module_order[i]
+        local fn = __bspmux_modules[name]
+        if fn ~= nil then
+            local spans = __bspmux_normalize_spans(fn(ctx))
+            out[#out + 1] = { name = name, spans = spans }
+        end
+    end
+    return out
+end
+
+function __bspmux_click_module(name, ctx)
+    __bspmux_actions = {}
+    local fn = __bspmux_module_clicks[name]
+    if fn ~= nil then
+        fn(ctx)
+    end
+    return __bspmux_actions
+end
+
+function __bspmux_eval_widgets(ctx)
+    local out = {}
+    for i = 1, #__bspmux_widgets do
+        local w = __bspmux_widgets[i]
+        local spans = __bspmux_normalize_spans(w.render(ctx))
+        if #spans > 0 then
+            out[#out + 1] = {
+                name = w.name,
+                anchor = w.anchor,
+                x = w.x,
+                y = w.y,
+                offset_x = w.offset_x,
+                offset_y = w.offset_y,
+                spans = spans
+            }
+        end
+    end
+    return out
+end
+
+function __bspmux_meta()
+    local hooks = 0
+    for _, list in pairs(__bspmux_hooks) do
+        hooks = hooks + #list
+    end
+    return {
+        status_count = #__bspmux_status_fns,
+        hook_count = hooks,
+        widget_count = #__bspmux_widgets
+    }
+end
+"""

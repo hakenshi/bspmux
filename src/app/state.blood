@@ -1,0 +1,248 @@
+namespace bspmux
+
+pub struct Workspace {
+    pub number: u64
+    pub name: str
+    pub root: str
+    pub layout: str
+    pub master_ratio: u64
+    pub tree: BspTree
+    pub focused_pane: u64
+    pub zoomed: bool
+}
+
+pub struct Session {
+    pub name: str
+    pub workspaces: Vec<Workspace>
+    pub active_workspace: u64
+}
+
+pub struct App {
+    pub sessions: Vec<Session>
+    pub active_session_idx: u64
+    pub panes: Vec<Pane>
+    pub dying_panes: Vec<Pane>
+    pub next_pane_id: u64
+    pub popup_pane_id: Option<u64>
+    pub popup_label: str
+    pub popup_bind_idx: Option<u64>
+    pub overlay: Overlay
+    pub dragging_divider: Option<u64>
+    pub selecting_pane: Option<u64>
+    pub sel_anchor: vt.AbsPoint
+    pub sel_moved: bool
+    pub osc52_pending: Vec<std.bytes.Bytes>
+    pub config: Config
+    pub lua_rt: LuaRuntime
+    pub plugin_status: Vec<StatusSegment>
+    pub custom_modules: Map<str, Vec<StyledSpan>>
+    pub overlay_widgets: Vec<WidgetPlacement>
+    pub bar_hits: Vec<BarHitRegion>
+    pub data_dir: str
+    pub config_path: str
+    pub home: str
+    pub hostname: str
+    pub shell: str
+    pub cols: u64
+    pub rows: u64
+    pub running: bool
+    pub needs_render: bool
+    pub save_due_ns: u64
+    pub last_proc_ns: u64
+    pub last_clock_ns: u64
+    pub clock_text: str
+    pub toast: str
+    pub toast_until_ns: u64
+    pub last_cursor_shape: terminal.CursorShape
+}
+
+pub fn App.pane_area(app: App) -> Rect {
+    let base_y: u64 = match app.config.bar.position {
+        .Top => if app.rows > 1 { 1 } else { 0 }
+        _ => 0
+    }
+    let base_h: u64 = match app.config.bar.position {
+        .Top | .Bottom => if app.rows > 1 { app.rows - 1 } else if app.rows > 0 { app.rows } else { 1 }
+        .None => if app.rows > 0 { app.rows } else { 1 }
+    }
+    let gx = if app.config.ui.outer_gap_x * 2 + 4 < app.cols { app.config.ui.outer_gap_x } else { 0 }
+    let gy = if app.config.ui.outer_gap_y * 2 + 2 < base_h { app.config.ui.outer_gap_y } else { 0 }
+    let w = if app.cols > gx * 2 { app.cols - gx * 2 } else { app.cols }
+    let h = if base_h > gy * 2 { base_h - gy * 2 } else { base_h }
+    Rect { x: gx, y: base_y + gy, w, h }
+}
+pub fn App.set_toast(mut app: App, msg: str, now_ns: u64) {
+    app.toast = msg.clone()
+    app.toast_until_ns = now_ns + 3_000_000_000
+    app.needs_render = true
+}
+
+pub fn App.find_pane_idx(app: App, pane_id: u64) -> Option<u64> {
+    let n = app.panes.len_linear()
+    for i in 0..n {
+        if app.panes[i].id == pane_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn App.active_ws_idx(app: App) -> Option<u64> {
+    if app.active_session_idx >= app.sessions.len() {
+        return .None
+    }
+    let s_idx = app.active_session_idx
+    let target = app.sessions[s_idx].active_workspace
+    for i in 0..app.sessions[s_idx].workspaces.len() {
+        if app.sessions[s_idx].workspaces[i].number == target {
+            return .Some(i)
+        }
+    }
+    if app.sessions[s_idx].workspaces.len() > 0 {
+        .Some(0)
+    } else {
+        .None
+    }
+}
+
+pub fn App.focused_pane_id(app: App) -> Option<u64> {
+    if app.popup_pane_id is .Some(pid) {
+        return .Some(pid)
+    }
+    let .Some(w_idx) = app.active_ws_idx() else { return .None }
+    let fp = app.sessions[app.active_session_idx].workspaces[w_idx].focused_pane
+    if fp > 0 { .Some(fp) } else { .None }
+}
+
+pub fn App.focused_pane_live_cwd(mut app: App) -> str needs { std.sys.Fs } {
+    if app.focused_pane_id() is .Some(pid) {
+        if app.find_pane_idx(pid) is .Some(p_idx) {
+            let info = app.panes[p_idx].refresh_proc()
+            if info.cwd.len() > 0 {
+                return info.cwd
+            }
+            if app.panes[p_idx].cwd.len() > 0 {
+                return app.panes[p_idx].cwd.clone()
+            }
+        }
+    }
+    let self_cwd = std.sys.Fs.read_link("/proc/self/cwd") ?? ""
+    if self_cwd.len() > 0 { self_cwd } else { app.home.clone() }
+}
+
+/// Resolves the spawn directory for a new pane: explicit override -> workspace root -> focused pane live cwd.
+pub fn App.resolve_spawn_cwd(mut app: App, explicit_cwd: str) -> str needs { std.sys.Fs } {
+    if explicit_cwd.len() > 0 {
+        return expand_tilde(explicit_cwd, app.home)
+    }
+    if app.active_ws_idx() is .Some(w_idx) {
+        let r = app.sessions[app.active_session_idx].workspaces[w_idx].root.clone()
+        if r.len() > 0 && (std.sys.Fs.exists(r) ?? false) {
+            return r
+        }
+    }
+    app.focused_pane_live_cwd()
+}
+
+priv fn expand_tilde(path: str, home: str) -> str {
+    if path == "~" {
+        return home.clone()
+    }
+    if path.starts_with("~/") {
+        let rest: view str = path[1..]
+        return "${home}${rest}"
+    }
+    path.clone()
+}
+
+pub fn App.register_pane(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    move pane: Pane,
+) -> u64 needs { std.sys.Poll } {
+    let pid = pane.id
+    let fd = pane.raw_fd
+    app.panes.push_linear(move pane)
+    if fd >= 0 {
+        let _ = try std.sys.Poll.register(
+            mut poller,
+            fd,
+            std.sys.Token { raw: pid },
+            std.sys.Interest.of(.Readable),
+        )
+    }
+    pid
+}
+
+pub fn App.close_pane_by_id(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    pane_id: u64,
+) needs { std.sys.Poll, pty.PtySys, std.os.Libc } {
+    if app.selecting_pane == .Some(pane_id) {
+        app.selecting_pane = .None
+        app.sel_moved = false
+    }
+    let .Some(idx) = app.find_pane_idx(pane_id) else {
+        return
+    }
+    let fd = app.panes[idx].raw_fd
+    if fd >= 0 {
+        let _ = try std.sys.Poll.deregister(mut poller, fd)
+    }
+    match try app.panes.swap_remove(idx) {
+        .Ok(pane) => {
+            if pane.pty.try_wait() is .Some(_) {
+                pane.close()
+            } else {
+                let _ = try pane.pty.signal(.Kill)
+                if pane.pty.try_wait() is .Some(_) {
+                    pane.close()
+                } else {
+                    app.dying_panes.push_linear(move pane)
+                }
+            }
+        }
+        .Err(_) => ()
+    }
+}
+
+/// Non-blockingly reaps any previously killed panes whose child has now exited.
+pub fn App.poll_dying_panes(mut app: App) needs { pty.PtySys, std.os.Libc } {
+    let i: u64 = 0
+    while i < app.dying_panes.len_linear() {
+        if app.dying_panes[i].pty.try_wait() is .Some(_) {
+            match try app.dying_panes.swap_remove(i) {
+                .Ok(pane) => pane.close()
+                .Err(_) => i += 1
+            }
+        } else {
+            i += 1
+        }
+    }
+}
+
+pub fn App.sync_active_layout_sizes(mut app: App) needs { pty.PtySys, std.os.Libc } {
+    let area = app.pane_area()
+    if app.popup_pane_id is .Some(ppid) {
+        if app.find_pane_idx(ppid) is .Some(p_idx) {
+            let inner = popup_rects(area, app.config.options.popup_width, app.config.options.popup_height).1
+            app.panes[p_idx].resize(inner.w, inner.h)
+        }
+    }
+    let .Some(w_idx) = app.active_ws_idx() else { return }
+    let s_idx = app.active_session_idx
+    if app.sessions[s_idx].workspaces[w_idx].zoomed {
+        let fp = app.sessions[s_idx].workspaces[w_idx].focused_pane
+        if app.find_pane_idx(fp) is .Some(p_idx) {
+            app.panes[p_idx].resize(area.w, area.h)
+        }
+        return
+    }
+    let lay = app.compute_workspace_layout(s_idx, w_idx, area)
+    for lr in lay.leaves {
+        if app.find_pane_idx(lr.pane_id) is .Some(p_idx) {
+            app.panes[p_idx].resize(lr.rect.w, lr.rect.h)
+        }
+    }
+}

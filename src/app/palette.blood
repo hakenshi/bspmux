@@ -1,0 +1,306 @@
+namespace bspmux
+
+pub fn App.build_palette_items(app: App, sessions_only: bool) -> Vec<PaletteItem> needs { std.sys.Fs } {
+    let items: Vec<PaletteItem> = []
+    let cur_sess = app.sessions[app.active_session_idx].name.clone()
+    let all_sess = app.all_session_names()
+
+    for sname in all_sess {
+        let is_cur = sname == cur_sess
+        let is_live = false
+        let ws_count: u64 = 0
+        for s in app.sessions {
+            if s.name == sname {
+                is_live = true
+                ws_count = s.workspaces.len()
+                break
+            }
+        }
+        let detail = if is_live {
+            "${ws_count} ws"
+        } else {
+            "saved"
+        }
+        items.push(PaletteItem {
+            category: "Sessions",
+            title: sname.clone(),
+            detail,
+            shortcut: if is_cur { "active" } else { "" },
+            action: .SwitchSession { name: sname.clone() },
+        })
+    }
+
+    if sessions_only {
+        items.push(PaletteItem {
+            category: "Actions",
+            title: "New session",
+            detail: "",
+            shortcut: "Ctrl+n",
+            action: .NewSession,
+        })
+        items.push(PaletteItem {
+            category: "Actions",
+            title: "Rename session",
+            detail: cur_sess,
+            shortcut: "Ctrl+r",
+            action: .RenameSession,
+        })
+        return items
+    }
+
+    // Session actions
+    items.push(PaletteItem {
+        category: "Sessions",
+        title: "New session",
+        detail: "",
+        shortcut: "Alt+s",
+        action: .NewSession,
+    })
+    items.push(PaletteItem {
+        category: "Sessions",
+        title: "Rename session",
+        detail: "",
+        shortcut: "",
+        action: .RenameSession,
+    })
+
+    // Workspace actions
+    let root_detail = if app.active_ws_idx() is .Some(wi) {
+        let r = app.sessions[app.active_session_idx].workspaces[wi].root.clone()
+        if r.len() > 0 { shorten_home(r, app.home) } else { "" }
+    } else {
+        ""
+    }
+    items.push(PaletteItem {
+        category: "Workspaces",
+        title: "Set root to current dir",
+        detail: "",
+        shortcut: "",
+        action: .SetWorkspaceRootCurrent,
+    })
+    items.push(PaletteItem {
+        category: "Workspaces",
+        title: "Edit workspace root",
+        detail: root_detail,
+        shortcut: "Alt+d",
+        action: .SetWorkspaceRootPrompt,
+    })
+    items.push(PaletteItem {
+        category: "Workspaces",
+        title: "Clear workspace root",
+        detail: "",
+        shortcut: "",
+        action: .ClearWorkspaceRoot,
+    })
+    items.push(PaletteItem {
+        category: "Workspaces",
+        title: "Rename workspace",
+        detail: "",
+        shortcut: "Alt+r",
+        action: .RenameWorkspace,
+    })
+
+    // Existing workspaces quick jump
+    for ws in app.sessions[app.active_session_idx].workspaces {
+        let lbl = app.workspace_label(ws)
+        items.push(PaletteItem {
+            category: "Workspaces",
+            title: "${ws.number}:${lbl}",
+            detail: if ws.root.len() > 0 { shorten_home(ws.root, app.home) } else { "" },
+            shortcut: "Alt+${ws.number}",
+            action: .SwitchWorkspace { number: ws.number },
+        })
+    }
+
+    // Layout actions
+    let cur_layout = if app.active_ws_idx() is .Some(wi) {
+        app.sessions[app.active_session_idx].workspaces[wi].layout.clone()
+    } else {
+        "bsp"
+    }
+    items.push(PaletteItem {
+        category: "Layouts",
+        title: "Cycle layout",
+        detail: cur_layout.clone(),
+        shortcut: "Alt+w",
+        action: .CycleLayout,
+    })
+    let avail_layouts = app.available_layouts()
+    for lname in avail_layouts {
+        let is_cur = lname == cur_layout
+        let is_lua = app.config.custom_layouts.contains(lname)
+        items.push(PaletteItem {
+            category: "Layouts",
+            title: "Layout: ${lname}",
+            detail: if is_lua { "lua plugin" } else { "built-in" },
+            shortcut: if is_cur { "active" } else { "" },
+            action: .SetLayout { name: lname.clone() },
+        })
+    }
+
+    // Pane actions
+    items.push(PaletteItem {
+        category: "Pane",
+        title: "Auto-split pane",
+        detail: "",
+        shortcut: "Alt+Enter",
+        action: .AutoSplit,
+    })
+    items.push(PaletteItem {
+        category: "Pane",
+        title: "Toggle zoom",
+        detail: "",
+        shortcut: "Alt+f",
+        action: .ToggleZoom,
+    })
+    items.push(PaletteItem {
+        category: "Pane",
+        title: "Close pane",
+        detail: "",
+        shortcut: "Alt+q",
+        action: .ClosePane,
+    })
+
+    // User Lua binds
+    for i in 0..app.config.binds.len() {
+        let mode_lbl = if app.config.binds[i].callback_id > 0 {
+            "lua"
+        } else {
+            match app.config.binds[i].mode {
+                .Split => "split"
+                .Popup => "popup"
+            }
+        }
+        items.push(PaletteItem {
+            category: "Binds",
+            title: app.config.binds[i].label.clone(),
+            detail: mode_lbl,
+            shortcut: app.config.binds[i].combo_str.clone(),
+            action: .RunUserBind { index: i },
+        })
+    }
+
+    // Plugin-registered Command Palette entries (`bspmux.command(...)`)
+    for i in 0..app.config.commands.len() {
+        items.push(PaletteItem {
+            category: app.config.commands[i].category.clone(),
+            title: app.config.commands[i].title.clone(),
+            detail: app.config.commands[i].detail.clone(),
+            shortcut: app.config.commands[i].shortcut.clone(),
+            action: .RunPluginCommand { index: i },
+        })
+    }
+
+    // System actions
+    items.push(PaletteItem {
+        category: "System",
+        title: "Reload init.lua & plugins",
+        detail: "",
+        shortcut: "",
+        action: .ReloadConfig,
+    })
+    items.push(PaletteItem {
+        category: "System",
+        title: "Quit bspmux",
+        detail: "",
+        shortcut: "Alt+m",
+        action: .Quit,
+    })
+    items
+}
+
+pub fn App.workspace_label(app: App, ws: Workspace) -> str {
+    if ws.name.len() > 0 {
+        return ws.name.clone()
+    }
+    if app.find_pane_idx(ws.focused_pane) is .Some(pi) {
+        return app.panes[pi].display_name()
+    }
+    "shell"
+}
+pub fn App.execute_palette_action(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    move action: PaletteAction,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    match move action {
+        .SwitchSession { name } => app.switch_session(mut poller, name, now_ns)
+        .NewSession => app.create_new_numbered_session(mut poller, now_ns)
+        .RenameSession => {
+            let cur = app.sessions[app.active_session_idx].name.clone()
+            app.overlay = Overlay.Prompt {
+                kind: .RenameSession,
+                title: "Rename Session",
+                hint: "Current: ${cur}",
+                value: cur,
+            }
+            app.needs_render = true
+        }
+        .DeleteSession { name } => app.delete_session(mut poller, name, now_ns)
+        .SwitchWorkspace { number } => app.switch_workspace(mut poller, number, now_ns)
+        .RenameWorkspace => app.open_rename_workspace_prompt()
+        .SetWorkspaceRootCurrent => {
+            let cwd = app.focused_pane_live_cwd()
+            if app.active_ws_idx() is .Some(wi) {
+                app.sessions[app.active_session_idx].workspaces[wi].root = cwd.clone()
+                app.save_now()
+                app.emit_lua_event(mut poller, "workspace_root_change", now_ns)
+                app.set_toast("root: ${shorten_home(cwd, app.home)}", now_ns)
+            }
+        }
+        .SetWorkspaceRootPrompt => app.open_set_root_prompt()
+        .ClearWorkspaceRoot => {
+            if app.active_ws_idx() is .Some(wi) {
+                app.sessions[app.active_session_idx].workspaces[wi].root = ""
+                app.save_now()
+                app.emit_lua_event(mut poller, "workspace_root_change", now_ns)
+                app.set_toast("workspace root cleared", now_ns)
+            }
+        }
+        .AutoSplit => app.do_auto_split(mut poller, "", [], "", false, now_ns)
+        .ToggleZoom => app.toggle_zoom()
+        .ClosePane => app.close_focused_pane(mut poller, now_ns)
+        .SetLayout { name } => app.set_active_layout(mut poller, name, now_ns)
+        .CycleLayout => app.cycle_active_layout(mut poller, now_ns)
+        .ReloadConfig => app.reload_config(mut poller, now_ns)
+        .RunUserBind { index } => app.run_user_bind(mut poller, index, now_ns)
+        .RunPluginCommand { index } => app.run_plugin_command(mut poller, index, now_ns)
+        .Quit => {
+            app.save_now()
+            app.running = false
+        }
+    }
+}
+
+pub fn App.open_rename_workspace_prompt(mut app: App) {
+    let cur = if app.active_ws_idx() is .Some(wi) {
+        app.sessions[app.active_session_idx].workspaces[wi].name.clone()
+    } else {
+        ""
+    }
+    app.overlay = Overlay.Prompt {
+        kind: .RenameWorkspace,
+        title: "Rename Workspace",
+        hint: "Leave empty to use active process name",
+        value: cur,
+    }
+    app.needs_render = true
+}
+
+pub fn App.open_set_root_prompt(mut app: App) needs { std.sys.Fs } {
+    let cwd = app.focused_pane_live_cwd()
+    let existing = if app.active_ws_idx() is .Some(wi) {
+        app.sessions[app.active_session_idx].workspaces[wi].root.clone()
+    } else {
+        ""
+    }
+    let prefill = if existing.len() > 0 { existing } else { cwd }
+    app.overlay = Overlay.Prompt {
+        kind: .SetWorkspaceRoot,
+        title: "Workspace Root Directory",
+        hint: "New panes start here · clear to inherit focused pane cwd",
+        value: prefill,
+    }
+    app.needs_render = true
+}

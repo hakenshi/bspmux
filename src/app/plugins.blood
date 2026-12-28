@@ -1,0 +1,230 @@
+namespace bspmux
+
+pub fn App.refresh_plugin_status(mut app: App) {
+    let needs_ctx = app.config.has_status_widgets || app.config.custom_modules.len() > 0 || app.config.has_widgets
+    if !needs_ctx {
+        if app.plugin_status.len() > 0 || app.custom_modules.len() > 0 || app.overlay_widgets.len() > 0 {
+            app.plugin_status = []
+            app.custom_modules = Map.new<str, Vec<StyledSpan>>()
+            app.overlay_widgets = []
+            app.needs_render = true
+        }
+        return
+    }
+    let ctx = app.lua_context()
+    if app.config.has_status_widgets {
+        let next = app.lua_rt.eval_status(ctx)
+        let changed = next.len() != app.plugin_status.len()
+        if !changed {
+            for i in 0..next.len() {
+                if next[i].text != app.plugin_status[i].text || next[i].color != app.plugin_status[i].color {
+                    changed = true
+                    break
+                }
+            }
+        }
+        if changed {
+            app.plugin_status = move next
+            app.needs_render = true
+        }
+    } else if app.plugin_status.len() > 0 {
+        app.plugin_status = []
+        app.needs_render = true
+    }
+
+    if app.config.custom_modules.len() > 0 {
+        let next_mods = app.lua_rt.eval_modules(ctx)
+        let mod_changed = next_mods.len() != app.custom_modules.len()
+        if !mod_changed {
+            for k in app.config.custom_modules {
+                let a = next_mods.get_view(k)
+                let b = app.custom_modules.get_view(k)
+                if a != b {
+                    mod_changed = true
+                    break
+                }
+            }
+        }
+        if mod_changed {
+            app.custom_modules = move next_mods
+            app.needs_render = true
+        }
+    } else if app.custom_modules.len() > 0 {
+        app.custom_modules = Map.new<str, Vec<StyledSpan>>()
+        app.needs_render = true
+    }
+
+    if app.config.has_widgets {
+        let next_w = app.lua_rt.eval_widgets(ctx)
+        if next_w != app.overlay_widgets {
+            app.overlay_widgets = move next_w
+            app.needs_render = true
+        }
+    } else if app.overlay_widgets.len() > 0 {
+        app.overlay_widgets = []
+        app.needs_render = true
+    }
+}
+
+pub fn App.apply_lua_actions(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    move actions: Vec<LuaAction>,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    for act in move actions {
+        match move act {
+            .Toast { message } => app.set_toast(message, now_ns)
+            .Split { cmd, argv, cwd, stay } => app.do_auto_split(mut poller, cmd, argv, cwd, stay, now_ns)
+            .Popup { label, cmd, argv, cwd, stay } => app.open_popup(mut poller, .None, label, cmd, argv, cwd, stay, now_ns)
+            .ClosePane => app.close_focused_pane(mut poller, now_ns)
+            .ToggleZoom => app.toggle_zoom()
+            .SwitchWorkspace { number } => app.switch_workspace(mut poller, number, now_ns)
+            .SwitchSession { name } => app.switch_session(mut poller, name, now_ns)
+            .NewSession => app.create_new_numbered_session(mut poller, now_ns)
+            .SetRoot { path } => {
+                if app.active_ws_idx() is .Some(wi) {
+                    let expanded = expand_tilde(path, app.home)
+                    if std.sys.Fs.exists(expanded) ?? false {
+                        app.sessions[app.active_session_idx].workspaces[wi].root = expanded.clone()
+                        app.save_now()
+                        app.set_toast("root: ${shorten_home(expanded, app.home)}", now_ns)
+                    }
+                }
+            }
+            .ClearRoot => {
+                if app.active_ws_idx() is .Some(wi) {
+                    app.sessions[app.active_session_idx].workspaces[wi].root = ""
+                    app.save_now()
+                    app.set_toast("workspace root cleared", now_ns)
+                }
+            }
+            .RenameWorkspace { name } => {
+                if app.active_ws_idx() is .Some(wi) {
+                    app.sessions[app.active_session_idx].workspaces[wi].name = name
+                    app.save_now()
+                    app.needs_render = true
+                }
+            }
+            .RenameSession { name } => app.rename_active_session(name, now_ns)
+            .SendKeys { text } => {
+                if app.focused_pane_id() is .Some(pid) {
+                    if app.find_pane_idx(pid) is .Some(pi) {
+                        let _ = try app.panes[pi].pty.write_all(text)
+                    }
+                }
+            }
+            .SetLayout { name } => app.set_active_layout(mut poller, name, now_ns)
+            .CycleLayout => app.cycle_active_layout(mut poller, now_ns)
+            .ReloadConfig => app.reload_config(mut poller, now_ns)
+            .Quit => {
+                app.save_now()
+                app.running = false
+            }
+        }
+    }
+    app.refresh_plugin_status()
+}
+
+pub fn App.emit_lua_event(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    event: str,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    if !app.config.has_event_hooks {
+        return
+    }
+    let ctx = app.lua_context()
+    let res = app.lua_rt.emit_event(event, ctx)
+    if res.1 is .Some(err) {
+        app.set_toast(err, now_ns)
+    }
+    if res.0.len() > 0 {
+        app.apply_lua_actions(mut poller, move res.0, now_ns)
+    }
+}
+
+pub fn App.reload_config(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    let loaded = load_config_and_plugins(app.config_path)
+    let reloaded = loaded.0
+    let rt = loaded.1
+    if reloaded.error is .Some(err) {
+        app.set_toast(err, now_ns)
+        return
+    }
+    let b_cnt = reloaded.binds.len()
+    let p_cnt = reloaded.loaded_plugins.len()
+    app.shell = default_shell(reloaded)
+    app.config = move reloaded
+    app.lua_rt = move rt
+    app.sync_active_layout_sizes()
+    app.refresh_plugin_status()
+    app.emit_lua_event(mut poller, "config_reload", now_ns)
+    app.set_toast("reloaded (${b_cnt} binds, ${p_cnt} plugins)", now_ns)
+}
+pub fn App.run_user_bind(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    idx: u64,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    if idx >= app.config.binds.len() {
+        return
+    }
+    let cb_id = app.config.binds[idx].callback_id
+    if cb_id > 0 {
+        let ctx = app.lua_context()
+        let res = app.lua_rt.invoke_callback(cb_id, ctx)
+        if res.1 is .Some(err) {
+            app.set_toast(err, now_ns)
+        }
+        app.apply_lua_actions(mut poller, move res.0, now_ns)
+        return
+    }
+    let mode = app.config.binds[idx].mode
+    let cmd_str = app.config.binds[idx].cmd_str.clone()
+    let argv = app.config.binds[idx].argv.clone()
+    let cwd = app.config.binds[idx].cwd.clone()
+    let stay = app.config.binds[idx].stay
+    let label = app.config.binds[idx].label.clone()
+    match mode {
+        .Split => app.do_auto_split(mut poller, cmd_str, argv, cwd, stay, now_ns)
+        .Popup => app.open_popup(mut poller, .Some(idx), label, cmd_str, argv, cwd, stay, now_ns)
+    }
+}
+
+pub fn App.run_plugin_command(
+    mut app: App,
+    mut poller: std.sys.Poller,
+    idx: u64,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Poll, pty.PtySys, std.os.Libc } {
+    if idx >= app.config.commands.len() {
+        return
+    }
+    if app.config.commands[idx].has_callback {
+        let cb_id = app.config.commands[idx].id
+        let ctx = app.lua_context()
+        let res = app.lua_rt.invoke_callback(cb_id, ctx)
+        if res.1 is .Some(err) {
+            app.set_toast(err, now_ns)
+        }
+        app.apply_lua_actions(mut poller, move res.0, now_ns)
+        return
+    }
+    let mode = app.config.commands[idx].mode
+    let cmd_str = app.config.commands[idx].cmd_str.clone()
+    let argv = app.config.commands[idx].argv.clone()
+    let cwd = app.config.commands[idx].cwd.clone()
+    let stay = app.config.commands[idx].stay
+    let label = app.config.commands[idx].title.clone()
+    match mode {
+        .Split => app.do_auto_split(mut poller, cmd_str, argv, cwd, stay, now_ns)
+        .Popup => app.open_popup(mut poller, .None, label, cmd_str, argv, cwd, stay, now_ns)
+    }
+}

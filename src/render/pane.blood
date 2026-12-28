@@ -1,0 +1,324 @@
+namespace bspmux
+
+// Palette & UI Colors (Spartan bspmux dark theme)
+pub fn color_border_dim() -> terminal.Color { terminal.rgb(66, 71, 84) }
+pub fn color_border_active() -> terminal.Color { terminal.rgb(80, 220, 120) }
+pub fn color_bar_bg() -> terminal.Color { terminal.rgb(18, 20, 26) }
+pub fn color_bar_fg() -> terminal.Color { terminal.rgb(166, 174, 192) }
+pub fn color_bar_dim() -> terminal.Color { terminal.rgb(104, 112, 130) }
+pub fn color_bar_active_fg() -> terminal.Color { terminal.rgb(236, 240, 248) }
+pub fn color_session_bg() -> terminal.Color { terminal.rgb(34, 62, 46) }
+pub fn color_session_fg() -> terminal.Color { terminal.rgb(112, 238, 148) }
+pub fn color_root_fg() -> terminal.Color { terminal.rgb(116, 194, 214) }
+pub fn color_warn_fg() -> terminal.Color { terminal.rgb(236, 186, 88) }
+
+pub fn color_modal_bg() -> terminal.Color { terminal.rgb(24, 26, 33) }
+pub fn color_modal_foot_bg() -> terminal.Color { terminal.rgb(18, 20, 26) }
+pub fn color_modal_shadow() -> terminal.Color { terminal.rgb(10, 11, 15) }
+pub fn color_modal_input_bg() -> terminal.Color { terminal.rgb(32, 35, 45) }
+pub fn color_modal_sel_bg() -> terminal.Color { terminal.rgb(42, 62, 52) }
+pub fn color_modal_border() -> terminal.Color { terminal.rgb(52, 58, 74) }
+pub fn color_modal_fg() -> terminal.Color { terminal.rgb(232, 236, 244) }
+pub fn color_modal_muted() -> terminal.Color { terminal.rgb(118, 126, 146) }
+pub fn color_modal_faint() -> terminal.Color { terminal.rgb(82, 89, 106) }
+
+priv fn vt_color_to_term(c: vt.Color) -> terminal.Color {
+    match c {
+        .Default => terminal.Color.Default
+        .Indexed(idx) => terminal.Color.Palette { idx }
+        .Rgb { r, g, b } => terminal.Color.Rgb { r, g, b }
+    }
+}
+
+priv fn vt_style_to_term(st: vt.Style) -> terminal.Style {
+    let fg = vt_color_to_term(st.fg())
+    let bg = vt_color_to_term(st.bg())
+    let attr = terminal.ATTR_NONE
+    if (st.attrs & ui.tokens.ATTR_BOLD) != 0 { attr = terminal.attr_with(attr, terminal.ATTR_BOLD) }
+    if (st.attrs & ui.tokens.ATTR_DIM) != 0 { attr = terminal.attr_with(attr, terminal.ATTR_DIM) }
+    if (st.attrs & ui.tokens.ATTR_ITALIC) != 0 { attr = terminal.attr_with(attr, terminal.ATTR_ITALIC) }
+    if (st.attrs & ui.tokens.ATTR_BLINK) != 0 { attr = terminal.attr_with(attr, terminal.ATTR_BLINK) }
+    if (st.attrs & ui.tokens.ATTR_REVERSE) != 0 { attr = terminal.attr_with(attr, terminal.ATTR_REVERSE) }
+    if (st.attrs & ui.tokens.ATTR_HIDDEN) != 0 { attr = terminal.attr_with(attr, terminal.ATTR_HIDDEN) }
+    if (st.attrs & ui.tokens.ATTR_STRIKE) != 0 { attr = terminal.attr_with(attr, terminal.ATTR_STRIKE) }
+    if (st.attrs & ui.tokens.ATTR_OVERLINE) != 0 { attr = terminal.attr_with(attr, terminal.ATTR_OVERLINE) }
+    match st.underline {
+        .None => ()
+        .Curly => attr = terminal.attr_with(attr, terminal.ATTR_UNDERCURL)
+        _ => attr = terminal.attr_with(attr, terminal.ATTR_UNDERLINE)
+    }
+    terminal.style_full(fg, bg, attr)
+}
+
+/// Maps a 0-based viewport row to absolute `PageList` row space for `vt.Selection`.
+pub fn pane_abs_row(term: vt.Terminal, view_row: u64) -> u64 {
+    let sb_len = term.scrollback_len()
+    let off = term.viewport_offset()
+    let top = if sb_len > off { sb_len - off } else { 0 }
+    top + view_row
+}
+
+priv fn selection_contains(sel: vt.Selection, abs_row: u64, col: u64) -> bool {
+    let a = sel.anchor
+    let b = sel.focus
+    let start_row = a.abs_row
+    let start_col = a.col
+    let end_row = b.abs_row
+    let end_col = b.col
+    if a.abs_row > b.abs_row || (a.abs_row == b.abs_row && a.col > b.col) {
+        start_row = b.abs_row
+        start_col = b.col
+        end_row = a.abs_row
+        end_col = a.col
+    }
+    if abs_row < start_row || abs_row > end_row {
+        return false
+    }
+    if start_row == end_row {
+        return col >= start_col && col <= end_col
+    }
+    if abs_row == start_row {
+        return col >= start_col
+    }
+    if abs_row == end_row {
+        return col <= end_col
+    }
+    true
+}
+
+priv fn pane_cell_style(st: terminal.Style, is_sel: bool, dim: bool) -> terminal.Style {
+    let attr = st.attr
+    if dim {
+        attr = terminal.attr_with(attr, terminal.ATTR_DIM)
+    }
+    if is_sel {
+        attr = terminal.attr_with(attr, terminal.ATTR_REVERSE)
+    }
+    if attr == st.attr { st } else { terminal.Style { attr, ..st } }
+}
+
+/// Blits a pane's `vt.Terminal` viewport strictly clipped inside `rect`.
+/// Wide glyphs at the right edge are replaced with a space so they can never
+/// bleed across dividers or into neighboring panes.
+pub fn blit_pane(mut g: terminal.Grid, pane: Pane, rect: Rect, dim: bool = false) {
+    if rect.w == 0 || rect.h == 0 {
+        return
+    }
+    let sz = pane.term.size()
+    let max_r = if rect.h < sz.rows { rect.h } else { sz.rows }
+    let max_c = if rect.w < sz.cols { rect.w } else { sz.cols }
+    let space = std.text.Char(' ')
+    let def_st = terminal.default_style()
+    let active_sel = pane.term.selection()
+
+    for r in 0..max_r {
+        let dst_y = rect.y + r
+        if dst_y >= g.rows {
+            break
+        }
+        let abs_r = pane_abs_row(pane.term, r)
+        for c in 0..max_c {
+            let dst_x = rect.x + c
+            if dst_x >= g.cols {
+                break
+            }
+            let cell = pane.term.cell(r, c)
+            let w = cell.width()
+            if w is .WideTail {
+                continue
+            }
+            let is_sel = match active_sel {
+                .Some(s) => selection_contains(s, abs_r, c)
+                .None => false
+            }
+            // Prevent 2-column glyphs from spilling across this pane's right boundary.
+            if w is .Wide && (c + 1 >= max_c || dst_x + 1 >= g.cols) {
+                let st = vt_style_to_term(pane.term.style_at(r, c))
+                terminal.put_char(mut g, dst_x, dst_y, space, pane_cell_style(st, is_sel, dim))
+                continue
+            }
+            let content = cell.content()
+            match content {
+                .Empty => {
+                    let st = if cell.style_id() == 0 {
+                        def_st
+                    } else {
+                        vt_style_to_term(pane.term.style_at(r, c))
+                    }
+                    terminal.put_char(mut g, dst_x, dst_y, space, pane_cell_style(st, is_sel, dim))
+                }
+                .BgPalette(idx) => {
+                    let st = terminal.style_fg_bg(terminal.Color.Default, terminal.Color.Palette { idx })
+                    terminal.put_char(mut g, dst_x, dst_y, space, pane_cell_style(st, is_sel, dim))
+                }
+                .BgRgb { r: cr, g: cg, b: cb } => {
+                    let st = terminal.style_fg_bg(terminal.Color.Default, terminal.rgb(cr, cg, cb))
+                    terminal.put_char(mut g, dst_x, dst_y, space, pane_cell_style(st, is_sel, dim))
+                }
+                .Scalar(cp) => {
+                    let st = vt_style_to_term(pane.term.style_at(r, c))
+                    let ch = std.text.Char.check(cp) ?? space
+                    terminal.put_char(mut g, dst_x, dst_y, ch, pane_cell_style(st, is_sel, dim))
+                }
+                .Grapheme(_) => {
+                    let st = vt_style_to_term(pane.term.style_at(r, c))
+                    let cluster = pane.term.grapheme_at(r, c)
+                    if cluster.len() > 0 {
+                        terminal.put_grapheme(mut g, dst_x, dst_y, cluster, pane_cell_style(st, is_sel, dim))
+                    } else {
+                        terminal.put_char(mut g, dst_x, dst_y, space, pane_cell_style(st, is_sel, dim))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn divider_glyph_for_mask(mask: u8, style: DividerStyle) -> std.text.Char {
+    // bit 0 = up, bit 1 = down, bit 2 = left, bit 3 = right
+    let cp: u32 = match style {
+        .Heavy => {
+            if mask == 15 { 0x254B } // ╋
+            else if mask == 11 { 0x2523 } // ┣
+            else if mask == 7 { 0x252B } // ┫
+            else if mask == 14 { 0x2533 } // ┳
+            else if mask == 13 { 0x253B } // ┻
+            else if (mask & 3) != 0 && (mask & 12) == 0 { 0x2503 } // ┃
+            else if (mask & 12) != 0 && (mask & 3) == 0 { 0x2501 } // ━
+            else if mask == 10 { 0x250F } // ┏
+            else if mask == 6 { 0x2513 } // ┓
+            else if mask == 9 { 0x2517 } // ┗
+            else if mask == 5 { 0x251B } // ┛
+            else { 0x2503 }
+        }
+        .Double => {
+            if mask == 15 { 0x256C } // ╬
+            else if mask == 11 { 0x2560 } // ╠
+            else if mask == 7 { 0x2563 } // ╣
+            else if mask == 14 { 0x2566 } // ╦
+            else if mask == 13 { 0x2569 } // ╩
+            else if (mask & 3) != 0 && (mask & 12) == 0 { 0x2551 } // ║
+            else if (mask & 12) != 0 && (mask & 3) == 0 { 0x2550 } // ═
+            else if mask == 10 { 0x2554 } // ╔
+            else if mask == 6 { 0x2557 } // ╗
+            else if mask == 9 { 0x255A } // ╚
+            else if mask == 5 { 0x255D } // ╝
+            else { 0x2551 }
+        }
+        .Dashed => {
+            if mask == 15 { 0x253C }
+            else if mask == 11 { 0x251C }
+            else if mask == 7 { 0x2524 }
+            else if mask == 14 { 0x252C }
+            else if mask == 13 { 0x2534 }
+            else if (mask & 3) != 0 && (mask & 12) == 0 { 0x2506 } // ┆
+            else if (mask & 12) != 0 && (mask & 3) == 0 { 0x2504 } // ┄
+            else if mask == 10 { 0x250C }
+            else if mask == 6 { 0x2510 }
+            else if mask == 9 { 0x2514 }
+            else if mask == 5 { 0x2518 }
+            else { 0x2506 }
+        }
+        _ => {
+            if mask == 15 { 0x253C } // ┼
+            else if mask == 11 { 0x251C } // ├
+            else if mask == 7 { 0x2524 } // ┤
+            else if mask == 14 { 0x252C } // ┬
+            else if mask == 13 { 0x2534 } // ┴
+            else if (mask & 3) != 0 && (mask & 12) == 0 { 0x2502 } // │
+            else if (mask & 12) != 0 && (mask & 3) == 0 { 0x2500 } // ─
+            else if mask == 10 { 0x250C } // ┌
+            else if mask == 6 { 0x2510 } // ┐
+            else if mask == 9 { 0x2514 } // └
+            else if mask == 5 { 0x2518 } // ┘
+            else { 0x2502 }
+        }
+    }
+    std.text.Char.check(cp) ?? std.text.Char('|')
+}
+
+/// Draws 1-char box-drawing dividers with proper junctions and active focus highlight.
+pub fn draw_dividers(
+    mut g: terminal.Grid,
+    area: Rect,
+    dividers: [Divider],
+    focused_rect: Option<Rect>,
+    theme: Theme,
+    style: DividerStyle = .Thin,
+) {
+    if style is .None || dividers.len() == 0 || area.w == 0 || area.h == 0 {
+        return
+    }
+    let total = area.w * area.h
+    let marks = Vec.filled<u8>(total, 0u8)
+
+    // First pass: mark vertical (1) and horizontal (2) divider cells.
+    for d in dividers {
+        match d.dir {
+            .Vertical => {
+                for dy in 0..d.len {
+                    let cx = d.x
+                    let cy = d.y + dy
+                    if cx >= area.x && cx < area.x + area.w && cy >= area.y && cy < area.y + area.h {
+                        let idx = (cy - area.y) * area.w + (cx - area.x)
+                        marks[idx] = marks[idx] | 1u8
+                    }
+                }
+            }
+            .Horizontal => {
+                for dx in 0..d.len {
+                    let cx = d.x + dx
+                    let cy = d.y
+                    if cx >= area.x && cx < area.x + area.w && cy >= area.y && cy < area.y + area.h {
+                        let idx = (cy - area.y) * area.w + (cx - area.x)
+                        marks[idx] = marks[idx] | 2u8
+                    }
+                }
+            }
+        }
+    }
+
+    let dim_st = terminal.style_fg(theme.border_dim)
+    let act_st = terminal.style_full(theme.border_active, terminal.Color.Default, terminal.ATTR_BOLD)
+
+    // Second pass: compute 4-neighbor connections so T-junctions & crosses connect cleanly.
+    for ly in 0..area.h {
+        let cy = area.y + ly
+        if cy >= g.rows { break }
+        for lx in 0..area.w {
+            let idx = ly * area.w + lx
+            let m = marks[idx]
+            if m == 0 { continue }
+            let cx = area.x + lx
+            if cx >= g.cols { break }
+
+            let conn: u8 = 0
+            if (m & 1u8) != 0 {
+                conn = conn | 3u8 // up + down
+            }
+            if (m & 2u8) != 0 {
+                conn = conn | 12u8 // left + right
+            }
+            // Also check perpendicular neighbors for T-junctions.
+            if ly > 0 && (marks[(ly - 1) * area.w + lx] & 1u8) != 0 {
+                conn = conn | 1u8
+            }
+            if ly + 1 < area.h && (marks[(ly + 1) * area.w + lx] & 1u8) != 0 {
+                conn = conn | 2u8
+            }
+            if lx > 0 && (marks[ly * area.w + (lx - 1)] & 2u8) != 0 {
+                conn = conn | 4u8
+            }
+            if lx + 1 < area.w && (marks[ly * area.w + (lx + 1)] & 2u8) != 0 {
+                conn = conn | 8u8
+            }
+
+            let is_active = match focused_rect {
+                .Some(fr) => fr.adjacent_to_cell(cx, cy)
+                .None => false
+            }
+            let st = if is_active { act_st } else { dim_st }
+            terminal.put_char(mut g, cx, cy, divider_glyph_for_mask(conn, style), st)
+        }
+    }
+}
