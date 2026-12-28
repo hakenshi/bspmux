@@ -1,0 +1,38 @@
+[
+  {
+    "tool": "bspmux",
+    "startup_median_ms": 35.7,
+    "startup_p95_ms": 35.9,
+    "idle_rss_mb": 5.09,
+    "mux_procs": 1,
+    "key_lat_median_ms": 0.18,
+    "key_lat_p95_ms": 0.21,
+    "flood_500k_median_s": 0.15,
+    "flood_peak_rss_mb": 7.25,
+    "resize_storm_ms": 389.0
+  },
+  {
+    "tool": "tmux",
+    "startup_median_ms": 42.6,
+    "startup_p95_ms": 47.8,
+    "idle_rss_mb": 13.51,
+    "mux_procs": 2,
+    "key_lat_median_ms": 0.11,
+    "key_lat_p95_ms": 0.14,
+    "flood_500k_median_s": 0.293,
+    "flood_peak_rss_mb": 13.92,
+    "resize_storm_ms": 404.1
+  },
+  {
+    "tool": "zellij",
+    "startup_median_ms": 301.3,
+    "startup_p95_ms": 371.6,
+    "idle_rss_mb": 19.86,
+    "mux_procs": 1,
+    "key_lat_median_ms": 0.35,
+    "key_lat_p95_ms": 0.61,
+    "flood_500k_median_s": 0.156,
+    "flood_peak_rss_mb": 19.93,
+    "resize_storm_ms": 404.9
+  }
+]
